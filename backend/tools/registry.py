@@ -38,11 +38,15 @@ class ToolSpec:
     func: Callable[..., Any]  # 实际执行业务逻辑的函数对象
     requires_approval: bool = False  # 高危工具审批开关（M3 写文件/终端执行为 True）
     preview_func: Callable[..., dict[str, Any]] | None = None  # 可选审批前预览函数（如生成 Unified Diff）
+    raw_parameters_schema: dict[str, Any] | None = None  # 可选透传外部 JSON Schema（供 M4 MCP 动态工具使用）
 
     def to_openai_schema(self) -> dict[str, Any]:
         """将当前工具定义转换为 OpenAI 标准的 tools function schema 字典。"""
-        raw_schema = self.args_model.model_json_schema()  # 调用 Pydantic 生成原始 JSON Schema
-        parameters = clean_json_schema(raw_schema)  # 调用公共工具清理冗余 title 字段以节省 Token
+        if self.raw_parameters_schema is not None:  # 外部 MCP 工具直接使用服务端声明的 inputSchema
+            parameters = clean_json_schema(self.raw_parameters_schema)  # 清理冗余字段
+        else:  # 本地 Pydantic 工具由模型自动生成 JSON Schema
+            raw_schema = self.args_model.model_json_schema()  # 调用 Pydantic 生成原始 JSON Schema
+            parameters = clean_json_schema(raw_schema)  # 调用公共工具清理冗余 title 字段以节省 Token
         return {  # 按 OpenAI Function Calling 协议组装返回字典
             "type": "function",  # 工具类型固定为 function
             "function": {  # 函数定义体
@@ -90,6 +94,14 @@ class ToolRegistry:
     def get(self, name: str) -> ToolSpec | None:
         """按名称查询单个工具规格，不存在时返回 None。"""
         return self._tools.get(name)  # 字典安全取值
+
+    def register_dynamic(self, spec: ToolSpec) -> None:
+        """动态挂载外部工具规格（如 M4 MCP Server 发现的远程工具），同名时覆盖刷新。"""
+        self._tools[spec.name] = spec  # 写入或刷新工具规格
+
+    def unregister(self, name: str) -> bool:
+        """动态卸载指定名称的工具（如断开 MCP Server 时清理），返回是否命中移除。"""
+        return self._tools.pop(name, None) is not None  # 弹出并返回是否移除成功
 
     def list_specs(self) -> list[ToolSpec]:
         """按注册顺序返回所有工具规格列表。"""
