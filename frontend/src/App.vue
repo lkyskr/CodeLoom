@@ -7,6 +7,7 @@ import {
   fetchSessionMessages, // 加载历史会话完整记录 API
   fetchSessions, // 拉取历史会话列表 API
   renameSession, // 重命名会话 API
+  streamApprovalDecision, // M3 HITL 审批决议与 SSE 断点恢复客户端
   streamChat, // SSE 流式对话客户端
 } from './api/agent'
 import ChatMessage from './components/ChatMessage.vue' // 导入消息渲染组件
@@ -55,6 +56,7 @@ const configError = ref('') // 拉取后端配置失败时的错误文案
 const repoPath = ref('') // 当前用户指定的目标代码仓库路径
 const ragStatus = ref(null) // M2 代码知识库索引状态（Qdrant 连通性、已索引文件数等）
 const kbOpen = ref(false) // 知识库管理抽屉面板的展开开关
+const planningMode = ref(true) // M3 规划模式开关（默认开启：复杂任务先列步骤再逐步 Loading 执行）
 const sessionId = ref(readActiveSessionPointer() || makeSessionId()) // 当前活动会话 ID
 const sessions = ref([]) // 从后端数据库加载的活跃历史会话列表
 const messages = ref([]) // 当前会话的消息展示列表
@@ -227,7 +229,97 @@ function handleStop() {
 }
 
 /**
- * 发送用户输入，建立 SSE 流连接并按事件类型实时更新思考过程面板与最终回答
+ * 统一消费后端推送的 9 类标准 SSE 事件（同时复用于首轮对话与 HITL 审批恢复流）
+ * @param {Object} reactiveAssistant 当前响应式助手消息对象
+ * @param {Map<string, Object>} toolMap call_id -> 工具项映射
+ * @param {{value: number}} stepState 当前步号可变引用
+ * @param {string} eventName SSE 事件名称
+ * @param {Object} data 事件载荷
+ */
+function applyAgentEvent(reactiveAssistant, toolMap, stepState, eventName, data) {
+  const appendReasoning = (piece, step) => { // 拼接同一步的深度思考思维链
+    const items = reactiveAssistant.processItems // 过程条目数组
+    const last = items[items.length - 1] // 末条记录
+    if (last && last.type === 'reasoning' && last.step === step) { // 同一步继续追加
+      last.content += piece
+    } else { // 新开思维链块
+      items.push({ type: 'reasoning', step, content: piece })
+    }
+  }
+
+  if (eventName === 'status') { // 步数与思考状态更新
+    stepState.value = data.step || stepState.value // 更新当前步号
+    reactiveAssistant.statusText = data.message || `第 ${stepState.value} 步思考中...`
+  } else if (eventName === 'plan_update') { // M3 动态步骤清单刷新（驱动每步 Loading 动效）
+    if (Array.isArray(data.steps)) { // 覆盖为最新有序步骤列表
+      reactiveAssistant.planSteps = data.steps.map((s) => ({
+        title: s.title || '',
+        status: s.status || 'pending',
+      }))
+    }
+  } else if (eventName === 'approval_required') { // M3 HITL 高危工具挂起，展示 Diff/命令审批卡片
+    reactiveAssistant.pendingApproval = data // 挂载待审批对象
+    reactiveAssistant.statusText = `等待人工审批：${data.tool_name}`
+  } else if (eventName === 'reasoning') { // 深度思考模型思维链增量
+    if (data.content) { // 非空时写入折叠面板
+      reactiveAssistant.statusText = '深度思考中...'
+      appendReasoning(data.content, data.step || stepState.value)
+    }
+  } else if (eventName === 'delta') { // 流式正文增量
+    if (data.content) { // 实时渲染到正文区
+      reactiveAssistant.finalText += data.content
+    }
+  } else if (eventName === 'tool_start') { // 模型决定调用工具
+    if (reactiveAssistant.finalText.trim()) { // 将工具前置过渡话术收纳进折叠思考面板
+      reactiveAssistant.processItems.push({
+        type: 'thought',
+        step: data.step || stepState.value,
+        content: reactiveAssistant.finalText.trim(),
+      })
+      reactiveAssistant.finalText = ''
+    }
+    reactiveAssistant.statusText = `正在执行 ${data.name}...`
+    const toolItem = { // 构造工具调用过程项
+      type: 'tool',
+      callId: data.call_id,
+      step: data.step || stepState.value,
+      name: data.name,
+      arguments: data.arguments,
+      status: 'running',
+      ok: true,
+      output: undefined,
+      durationMs: null,
+    }
+    reactiveAssistant.processItems.push(toolItem) // 加入折叠过程列表
+    const reactiveTool = reactiveAssistant.processItems[reactiveAssistant.processItems.length - 1]
+    toolMap.set(data.call_id, reactiveTool) // 登记映射以便 tool_end 回填
+  } else if (eventName === 'tool_end') { // 工具执行完成，更新状态、耗时与 Observation
+    let target = toolMap.get(data.call_id) // 先从本次流映射中查找
+    if (!target) { // 审批恢复流场景下，回退在已有 processItems 中按 callId 查找
+      target = reactiveAssistant.processItems.find((it) => it.type === 'tool' && it.callId === data.call_id)
+    }
+    if (target) { // 回填执行结果
+      target.status = 'done'
+      target.ok = Boolean(data.ok)
+      target.output = data.output
+      target.durationMs = data.duration_ms
+    }
+  } else if (eventName === 'error') { // 服务端推送的业务或模型报错
+    reactiveAssistant.error = data.message || '执行发生未知错误'
+  } else if (eventName === 'done') { // 本轮流结束（正常完成或 HITL 审批挂起）
+    if (!data.interrupted) { // 非挂起态时清理残留审批卡片并汇总元数据
+      reactiveAssistant.pendingApproval = null
+    }
+    reactiveAssistant.meta = data // 保存步数、工具次数与 Token 汇总
+    if (typeof data.duration_s === 'number') { // 以后端精确统计耗时定格显示
+      reactiveAssistant.elapsedSec = data.duration_s
+    }
+  }
+  scrollToBottom() // 每收到新内容按用户滚动偏好决定是否贴底
+}
+
+/**
+ * 发送用户输入，建立 SSE 流连接并按事件类型实时更新步骤进度卡片、思考面板与最终回答
  */
 async function handleSend() {
   const text = inputText.value.trim() // 去除首尾空白
@@ -248,13 +340,14 @@ async function handleSend() {
     streaming: true, // 标记流式生成中
     statusText: '正在连接 Agent...', // 实时状态提示文案
     elapsedSec: 0, // 已耗时（秒），由定时器实时刷新
+    planSteps: [], // M3 常驻步骤进度卡片列表
+    pendingApproval: null, // M3 待人工审批对象
     processItems: [], // 思考过程与工具调用明细列表（显示在折叠下拉面板内）
     finalText: '', // 最终回复正文（渲染在折叠面板下方）
     error: '', // 错误提示文本
     meta: null, // 结束后填入步数、工具次数与 Token 汇总
   }
   messages.value.push(assistantMsg) // 推入响应式数组
-  // 取出数组末尾由 Vue 包装后的响应式 Proxy 对象，确保后续属性修改触发视图实时刷新
   const reactiveAssistant = messages.value[messages.value.length - 1]
   autoScrollEnabled.value = true // 发送新问题时重新开启自动贴底跟随
   await scrollToBottom(true) // 强制滚动到底部展示刚发送的新消息
@@ -268,85 +361,16 @@ async function handleSend() {
   }, 200)
 
   const toolMap = new Map() // 用 call_id -> 响应式 toolItem 映射，便于 tool_end 精准回填
-  let currentStep = 1 // 记录当前所处的 ReAct 推理步号
+  const stepState = { value: 1 } // 记录当前所处的 ReAct 推理步号
 
-  /**
-   * 将深度思考流（reasoning_content）增量追加到末尾的 reasoning 条目中
-   * @param {string} piece 思维链增量文本
-   * @param {number} step 当前推理步号
-   */
-  const appendReasoning = (piece, step) => {
-    const items = reactiveAssistant.processItems // 过程条目数组
-    const last = items[items.length - 1] // 查看最后一条
-    if (last && last.type === 'reasoning' && last.step === step) { // 同一步的思维链继续拼接
-      last.content += piece // 追加文本
-    } else { // 否则新开一条深度思考块
-      items.push({ type: 'reasoning', step, content: piece }) // 推入新块
-    }
-  }
-
-  try { // 启动 SSE 流式对话并监听全部 7 类标准事件
+  try { // 启动 SSE 流式对话并监听全部 9 类标准事件
     await streamChat({
       sessionId: sessionId.value, // 传入当前会话 ID
       message: text, // 传入用户消息
       repoPath: repoPath.value.trim(), // 传入目标仓库路径
+      planningMode: planningMode.value, // 传入 M3 规划模式开关
       signal: abortController.signal, // 传入取消信号
-      onEvent: (eventName, data) => { // 处理服务端推送的每条 SSE 事件
-        if (eventName === 'status') { // 步数与思考状态更新
-          currentStep = data.step || currentStep // 更新当前步号
-          reactiveAssistant.statusText = data.message || `第 ${currentStep} 步思考中...`
-        } else if (eventName === 'reasoning') { // 深度思考模型思维链增量
-          if (data.content) { // 非空时写入折叠面板
-            reactiveAssistant.statusText = '深度思考中...'
-            appendReasoning(data.content, data.step || currentStep)
-          }
-        } else if (eventName === 'delta') { // 流式正文增量
-          if (data.content) { // 先实时渲染到正文区
-            reactiveAssistant.finalText += data.content
-          }
-        } else if (eventName === 'tool_start') { // 模型决定调用工具
-          // 若在调用工具前模型输出了短暂的过渡思考话术，将其收纳进折叠思考面板，保持最终回复区整洁
-          if (reactiveAssistant.finalText.trim()) {
-            reactiveAssistant.processItems.push({
-              type: 'thought', // 中间思考类型
-              step: data.step || currentStep, // 所属步号
-              content: reactiveAssistant.finalText.trim(), // 暂存的思考说明
-            })
-            reactiveAssistant.finalText = '' // 清空正文区，等待最终回答
-          }
-          reactiveAssistant.statusText = `正在执行 ${data.name}...`
-          const toolItem = { // 构造工具调用过程项
-            type: 'tool', // 条目类型：工具
-            callId: data.call_id, // 唯一调用 ID
-            step: data.step || currentStep, // 所属步号
-            name: data.name, // 工具名
-            arguments: data.arguments, // 入参 JSON
-            status: 'running', // 初始状态：执行中
-            ok: true, // 默认成功标志
-            output: undefined, // 待回填输出
-            durationMs: null, // 待回填耗时
-          }
-          reactiveAssistant.processItems.push(toolItem) // 加入折叠过程列表
-          const reactiveTool = reactiveAssistant.processItems[reactiveAssistant.processItems.length - 1]
-          toolMap.set(data.call_id, reactiveTool) // 登记映射以便 tool_end 回填
-        } else if (eventName === 'tool_end') { // 工具执行完成，更新状态、耗时与 Observation
-          const target = toolMap.get(data.call_id) // 查找对应工具项
-          if (target) { // 回填执行结果
-            target.status = 'done' // 标记已完成
-            target.ok = Boolean(data.ok) // 记录成功/失败
-            target.output = data.output // 写入返回内容
-            target.durationMs = data.duration_ms // 写入耗时（毫秒）
-          }
-        } else if (eventName === 'error') { // 服务端推送的业务或模型报错
-          reactiveAssistant.error = data.message || '执行发生未知错误'
-        } else if (eventName === 'done') { // 整轮 ReAct 执行完成
-          reactiveAssistant.meta = data // 保存步数、工具次数与 Token 汇总
-          if (typeof data.duration_s === 'number') { // 以后端精确统计耗时定格显示
-            reactiveAssistant.elapsedSec = data.duration_s
-          }
-        }
-        scrollToBottom() // 每收到新内容按用户滚动偏好决定是否贴底
-      },
+      onEvent: (eventName, data) => applyAgentEvent(reactiveAssistant, toolMap, stepState, eventName, data),
     })
   } catch (err) { // 捕获手动中断或底层网络断开异常
     if (err.name === 'AbortError') { // 用户主动点击“停止生成”
@@ -365,6 +389,54 @@ async function handleSend() {
     abortController = null // 释放控制器引用
     await loadSessions() // 刷新左侧历史对话列表（展示自动标题与最新消息数）
     await scrollToBottom() // 按需贴底
+  }
+}
+
+/**
+ * 处理用户在 HITL 审批面板点击“批准执行”或“拒绝”，建立 SSE 恢复流无缝续跑 Agent
+ * @param {{msg: Object, approvalId: string, approved: boolean, reason: string}} payload 审批决议载荷
+ */
+async function handleDecideApproval({ msg, approvalId, approved, reason }) {
+  if (isStreaming.value || !msg) return // 防止并发冲突
+  const reactiveAssistant = msg // 直接在当前挂起的助手气泡上继续流式更新
+  reactiveAssistant.pendingApproval = null // 立即收起已点击的审批卡片
+  reactiveAssistant.streaming = true // 恢复流式思考态
+  reactiveAssistant.error = '' // 清空旧错误
+  reactiveAssistant.statusText = approved ? '已批准，正在执行并恢复推理...' : '已拒绝，正在通知 Agent 调整方案...'
+
+  isStreaming.value = true // 锁定发送态
+  abortController = new AbortController() // 创建中断控制器
+  const baseElapsed = Number(reactiveAssistant.elapsedSec || 0) // 保留挂起前累计耗时
+  const resumedAt = performance.now() // 记录恢复时刻
+  const timerId = window.setInterval(() => { // 续接秒表计时
+    reactiveAssistant.elapsedSec = Number((baseElapsed + (performance.now() - resumedAt) / 1000).toFixed(1))
+  }, 200)
+
+  const toolMap = new Map() // 本次恢复流的工具映射
+  const stepState = { value: (reactiveAssistant.meta?.steps || 1) + 1 } // 从挂起后步号续计
+
+  try { // 提交审批决议并消费恢复 SSE 流
+    await streamApprovalDecision({
+      approvalId,
+      approved,
+      reason,
+      signal: abortController.signal,
+      onEvent: (eventName, data) => applyAgentEvent(reactiveAssistant, toolMap, stepState, eventName, data),
+    })
+  } catch (err) { // 捕获中断或接口异常
+    if (err.name === 'AbortError') {
+      reactiveAssistant.error = '已手动停止恢复执行。'
+    } else {
+      reactiveAssistant.error = err.message || '恢复执行流异常'
+    }
+  } finally { // 清理定时器与状态并刷新侧边栏
+    window.clearInterval(timerId)
+    reactiveAssistant.streaming = false
+    reactiveAssistant.statusText = ''
+    isStreaming.value = false
+    abortController = null
+    await loadSessions()
+    await scrollToBottom()
   }
 }
 
@@ -448,7 +520,13 @@ onMounted(async () => {
             <p class="empty-hint">直接输入关于当前仓库的问题，或点击左侧历史会话继续对话。</p>
           </div>
 
-          <ChatMessage v-for="msg in messages" :key="msg.id" :msg="msg" />
+          <ChatMessage
+            v-for="msg in messages"
+            :key="msg.id"
+            :msg="msg"
+            :is-streaming="isStreaming"
+            @decide-approval="handleDecideApproval"
+          />
         </section>
 
         <!-- 用户向上滚动离开底部时展示便捷回底按钮 -->
@@ -462,16 +540,31 @@ onMounted(async () => {
         </button>
       </div>
 
-      <!-- 底部输入与发送/停止控制栏 -->
+      <!-- 底部输入与规划模式/发送/停止控制栏 -->
       <footer class="composer">
-        <textarea
-          v-model="inputText"
-          class="composer-input"
-          rows="2"
-          :disabled="isStreaming"
-          placeholder="问任何关于目标代码仓库的问题... (Enter 发送，Shift+Enter 换行)"
-          @keydown="handleKeydown"
-        />
+        <div class="composer-main">
+          <div class="composer-toolbar">
+            <button
+              type="button"
+              class="plan-toggle-pill"
+              :class="{ 'is-on': planningMode }"
+              :disabled="isStreaming"
+              title="开启后强制 Agent 先规划步骤清单再逐步 Loading 执行"
+              @click="planningMode = !planningMode"
+            >
+              <span class="plan-toggle-dot" />
+              <span>规划模式：{{ planningMode ? '已开启' : '自动' }}</span>
+            </button>
+          </div>
+          <textarea
+            v-model="inputText"
+            class="composer-input"
+            rows="2"
+            :disabled="isStreaming"
+            placeholder="问任何关于目标代码仓库的问题，或让 Agent 定位并修复 Bug... (Enter 发送，Shift+Enter 换行)"
+            @keydown="handleKeydown"
+          />
+        </div>
         <div class="composer-actions">
           <button v-if="isStreaming" type="button" class="btn-danger" @click="handleStop">
             停止生成

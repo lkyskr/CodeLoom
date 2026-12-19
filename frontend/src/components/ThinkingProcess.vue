@@ -161,7 +161,50 @@ function describeTool(tool) {
       fullHint: `语言: ${args.language || '全部'} | top_k=${args.top_k ?? 5}`, // 悬停详情
     }
   }
-  return { // 未来扩展新工具（如 M3 edit_file / run_shell）的通用兜底样式
+  if (tool.name === 'edit_file') { // 修改文件：展示 `修改文件 ✎ 文件名`
+    const fileName = shortName(args.path || 'file') // 精简文件名
+    return {
+      verb: '修改文件', // 动作动词
+      icon: '✎', // 编辑符号
+      iconClass: 'icon-code', // 代码图标样式
+      target: fileName, // 目标文件
+      suffix: args.create_if_missing ? ' (新建)' : '', // 新建后缀
+      fullHint: args.path || '', // 完整路径提示
+    }
+  }
+  if (tool.name === 'git_diff') { // 查看差异：展示 `查看差异 ± 路径`
+    return {
+      verb: '查看差异', // 动作动词
+      icon: '±', // Diff 符号
+      iconClass: 'icon-git', // Git 图标样式
+      target: args.path ? shortName(args.path) : '工作区全部改动', // 目标
+      suffix: args.staged ? ' (staged)' : '', // 暂存区标记
+      fullHint: args.path || '整个仓库', // 悬停提示
+    }
+  }
+  if (tool.name === 'run_shell') { // 受控终端执行：展示 `执行命令 ❯ cmd`
+    const cmdText = String(args.command || '').trim() // 命令原文
+    return {
+      verb: '执行命令', // 动作动词
+      icon: '❯', // 终端提示符
+      iconClass: 'icon-git', // 强调色图标
+      target: cmdText.length > 48 ? `${cmdText.slice(0, 48)}...` : cmdText, // 截断长命令
+      suffix: args.timeout_sec ? ` (${args.timeout_sec}s)` : '', // 超时后缀
+      fullHint: cmdText, // 完整命令提示
+    }
+  }
+  if (tool.name === 'update_plan') { // 动态步骤规划：展示 `更新计划 ☑ N 步`
+    const count = Array.isArray(args.steps) ? args.steps.length : 0 // 步骤数
+    return {
+      verb: '更新计划', // 动作动词
+      icon: '☑', // 清单符号
+      iconClass: 'icon-dir', // 清单图标样式
+      target: `${count} 个执行步骤`, // 摘要
+      suffix: '', // 无后缀
+      fullHint: '同步刷新任务步骤进度卡片', // 提示
+    }
+  }
+  return { // 未来扩展新工具的通用兜底样式
     verb: '调用工具', // 通用动词
     icon: '⚙', // 通用图标
     iconClass: 'icon-code', // 默认样式

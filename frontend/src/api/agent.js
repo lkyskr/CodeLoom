@@ -87,7 +87,7 @@ export async function deleteSession(sessionId) {
  * @param {AbortSignal} params.signal 用于手动中断流式请求的 AbortSignal
  * @param {(eventName: string, data: Object) => void} params.onEvent 收到单条事件时的回调函数
  */
-export async function streamChat({ sessionId, message, repoPath, signal, onEvent }) {
+export async function streamChat({ sessionId, message, repoPath, planningMode = false, signal, onEvent }) {
   const res = await fetch('/api/chat/stream', { // 向后端 SSE 流式接口发起 POST 请求
     method: 'POST', // 使用 POST 传递较长的对话内容与参数
     headers: { 'Content-Type': 'application/json' }, // 声明 JSON 请求体
@@ -95,6 +95,7 @@ export async function streamChat({ sessionId, message, repoPath, signal, onEvent
       session_id: sessionId, // 会话 ID
       message, // 用户消息文本
       repo_path: repoPath || null, // 目标仓库路径，为空时传 null 使用后端默认值
+      planning_mode: Boolean(planningMode), // M3 规划模式开关
     }),
     signal, // 绑定取消信号，支持前端点击“停止生成”
   })
@@ -254,4 +255,68 @@ export async function searchKnowledgeBase({ query, repoPath = '', pathPrefix = '
     throw new Error(`混合检索失败 (${res.status}): ${errText}`) // 抛出异常
   }
   return res.json() // 返回命中列表 JSON
+}
+
+/**
+ * 提交 HITL 人工审批决议（批准/拒绝），并以 SSE 流无缝续接 Agent 后续推理与自愈执行
+ * @param {Object} params 审批参数
+ * @param {string} params.approvalId 待审批唯一 ID
+ * @param {boolean} params.approved 是否批准执行
+ * @param {string} params.reason 可选审批附言或拒绝理由
+ * @param {AbortSignal} params.signal 取消信号
+ * @param {(eventName: string, data: Object) => void} params.onEvent SSE 事件回调
+ */
+export async function streamApprovalDecision({ approvalId, approved, reason = '', signal, onEvent }) {
+  const res = await fetch(`/api/approvals/${encodeURIComponent(approvalId)}`, { // 提交审批决议并建立恢复流
+    method: 'POST', // POST 提交决议
+    headers: { 'Content-Type': 'application/json' }, // JSON 请求体
+    body: JSON.stringify({ // 序列化决议载荷
+      approved: Boolean(approved), // 批准或拒绝
+      reason: reason || '', // 可选附言/拒绝理由
+    }),
+    signal, // 支持中途停止
+  })
+  if (!res.ok) { // 检查 HTTP 报错（如 404/409）
+    const errText = await res.text() // 读取报错文本
+    throw new Error(`提交审批决议失败 (${res.status}): ${errText}`) // 抛出异常
+  }
+
+  const reader = res.body.getReader() // 获取流读取器
+  const decoder = new TextDecoder('utf-8') // 创建 UTF-8 解码器
+  let buffer = '' // 分片缓冲
+
+  /**
+   * 解析单条恢复流 SSE 事件块并分发
+   * @param {string} rawBlock 原始事件块
+   */
+  const dispatchBlock = (rawBlock) => {
+    const lines = rawBlock.replace(/\r\n/g, '\n').split('\n') // 拆分行
+    let eventName = 'message' // 默认事件名
+    const dataLines = [] // 收集 data 行
+    for (const line of lines) { // 逐行解析
+      if (line.startsWith('event:')) { // 提取事件名
+        eventName = line.slice(6).trim()
+      } else if (line.startsWith('data:')) { // 提取数据载荷
+        dataLines.push(line.slice(5).trim())
+      }
+    }
+    if (dataLines.length === 0) return // 忽略空帧
+    try { // 解析 JSON 并分发
+      onEvent(eventName, JSON.parse(dataLines.join('\n')))
+    } catch { // 非法 JSON 兜底透传
+      onEvent(eventName, { raw: dataLines.join('\n') })
+    }
+  }
+
+  while (true) { // 循环读取流分片
+    const { value, done } = await reader.read() // 读取分片
+    if (done) break // 流结束
+    buffer += decoder.decode(value, { stream: true }) // 拼接解码文本
+    const blocks = buffer.replace(/\r\n/g, '\n').split('\n\n') // 按帧切分
+    buffer = blocks.pop() || '' // 留存残片
+    for (const block of blocks) { // 分发完整帧
+      if (block.trim()) dispatchBlock(block)
+    }
+  }
+  if (buffer.trim()) dispatchBlock(buffer) // 冲刷末尾残留事件
 }

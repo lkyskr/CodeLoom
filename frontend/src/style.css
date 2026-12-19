@@ -1319,3 +1319,384 @@ button {
   color: var(--text-muted); /* 柔和灰 */
   margin-bottom: 6px; /* 与代码间距 */
 }
+
+/* ==========================================
+ * M3 常驻步骤进度卡片（PlanChecklist）、Loading 动效与 HITL 审批面板样式
+ * ========================================== */
+@keyframes codeloom-spin {
+  to {
+    transform: rotate(360deg); /* 360 度平滑旋转 */
+  }
+}
+
+.plan-card {
+  margin-bottom: 10px; /* 与下方思考过程/正文间距 */
+  background: var(--surface); /* 卡片底色 */
+  border: 1px solid var(--border); /* 默认细边框 */
+  border-radius: 10px; /* 圆角 */
+  overflow: hidden; /* 裁切内部列表 */
+}
+
+.plan-card.is-active {
+  border-color: rgba(59, 130, 246, 0.45); /* 执行中微亮蓝色边框 */
+}
+
+.plan-card-head {
+  width: 100%; /* 整行可点击折叠 */
+  display: flex; /* 左右排布 */
+  align-items: center; /* 垂直居中 */
+  justify-content: space-between; /* 两端对齐 */
+  padding: 8px 12px; /* 内边距 */
+  background: var(--surface-2); /* 头部微浅底色 */
+  border: none; /* 去除默认按钮边框 */
+  color: var(--text); /* 文字色 */
+  cursor: pointer; /* 指针光标 */
+}
+
+.plan-head-left {
+  display: inline-flex; /* 横向排布图标、标题与进度 */
+  align-items: center; /* 居中对齐 */
+  gap: 8px; /* 间距 */
+}
+
+.plan-head-title {
+  font-size: 12px; /* 字号 */
+  font-weight: 600; /* 半粗体 */
+}
+
+.plan-head-count {
+  font-family: var(--mono); /* 等宽进度数字 */
+  font-size: 11px; /* 小号字 */
+  color: var(--link); /* 亮蓝强调 */
+  background: var(--link-bg); /* 亮蓝浅底 */
+  padding: 1px 6px; /* 内边距 */
+  border-radius: 999px; /* 胶囊圆角 */
+}
+
+.plan-done-dot {
+  color: var(--ok); /* 全部完成绿勾 */
+  font-weight: 700; /* 加粗 */
+  font-size: 12px; /* 字号 */
+}
+
+.plan-spinner {
+  display: inline-block; /* 行内块 */
+  width: 13px; /* 旋转环宽度 */
+  height: 13px; /* 旋转环高度 */
+  border: 2px solid rgba(59, 130, 246, 0.25); /* 浅蓝轨道 */
+  border-top-color: #60a5fa; /* 亮蓝旋转弧 */
+  border-radius: 50%; /* 圆形 */
+  animation: codeloom-spin 0.8s linear infinite; /* 持续旋转 Loading 动效 */
+}
+
+.plan-spinner.is-sm {
+  width: 11px; /* 标题栏小号旋转环 */
+  height: 11px; /* 高度 */
+}
+
+.plan-step-list {
+  list-style: none; /* 去掉默认圆点 */
+  margin: 0; /* 清除外边距 */
+  padding: 8px 12px; /* 列表内边距 */
+  display: flex; /* 纵向堆叠步骤 */
+  flex-direction: column; /* 垂直方向 */
+  gap: 6px; /* 步骤间距 */
+}
+
+.plan-step-item {
+  display: flex; /* 横向排列状态图标、标题与标签 */
+  align-items: center; /* 垂直居中 */
+  gap: 8px; /* 间距 */
+  font-size: 12.5px; /* 字号 */
+  padding: 4px 6px; /* 行内边距 */
+  border-radius: 6px; /* 圆角 */
+}
+
+.plan-step-item.is-in_progress {
+  background: rgba(59, 130, 246, 0.1); /* 当前步淡蓝高亮 */
+  color: var(--text); /* 提亮正文 */
+  font-weight: 500; /* 半粗体 */
+}
+
+.plan-step-item.is-waiting_approval {
+  background: rgba(245, 158, 11, 0.12); /* 等待审批淡黄高亮 */
+  color: #fde68a; /* 亮黄文字 */
+}
+
+.plan-step-item.is-done {
+  color: var(--text-muted); /* 已完成柔和灰 */
+}
+
+.plan-step-item.is-skipped .plan-step-title {
+  text-decoration: line-through; /* 跳过删除线 */
+  color: var(--text-muted); /* 次要色 */
+}
+
+.plan-step-icon {
+  width: 16px; /* 固定图标列宽确保文字齐整 */
+  display: inline-flex; /* 居中显示 */
+  align-items: center; /* 垂直居中 */
+  justify-content: center; /* 水平居中 */
+  flex-shrink: 0; /* 不压缩 */
+}
+
+.plan-icon-done {
+  color: var(--ok); /* 绿色完成勾 */
+  font-weight: 700; /* 加粗 */
+}
+
+.plan-icon-wait {
+  color: var(--warn); /* 黄色暂停符号 */
+  font-size: 12px; /* 字号 */
+}
+
+.plan-icon-fail {
+  color: var(--err); /* 红色失败叉 */
+  font-weight: 700; /* 加粗 */
+}
+
+.plan-icon-pending,
+.plan-icon-skip {
+  color: var(--text-muted); /* 灰色待执行/跳过 */
+}
+
+.plan-step-title {
+  flex: 1; /* 占据中间宽度 */
+}
+
+.plan-step-badge {
+  font-size: 11px; /* 状态徽章小字 */
+  color: var(--text-muted); /* 默认次要色 */
+  flex-shrink: 0; /* 不压缩 */
+}
+
+.plan-step-item.is-in_progress .plan-step-badge {
+  color: #60a5fa; /* 执行中亮蓝 */
+}
+
+.plan-step-item.is-waiting_approval .plan-step-badge {
+  color: var(--warn); /* 等待审批亮黄 */
+}
+
+/* HITL 人工审批面板与红绿 Diff 高亮 */
+.approval-card {
+  margin: 10px 0; /* 上下留白 */
+  background: var(--surface); /* 卡片背景 */
+  border: 1px solid rgba(245, 158, 11, 0.55); /* 醒目琥珀边框提示等待审批 */
+  border-radius: 10px; /* 圆角 */
+  overflow: hidden; /* 裁切子区 */
+}
+
+.approval-head {
+  display: flex; /* 左右排布 */
+  align-items: center; /* 居中 */
+  justify-content: space-between; /* 两端对齐 */
+  gap: 8px; /* 间距 */
+  padding: 9px 12px; /* 内边距 */
+  background: rgba(245, 158, 11, 0.1); /* 琥珀淡底 */
+  border-bottom: 1px solid var(--border); /* 底分隔线 */
+}
+
+.approval-title-row {
+  display: flex; /* 横排标签、工具名与文件路径 */
+  align-items: center; /* 垂直居中 */
+  gap: 8px; /* 间距 */
+  flex-wrap: wrap; /* 窄屏换行 */
+}
+
+.approval-pill {
+  font-size: 11px; /* 胶囊字号 */
+  font-weight: 700; /* 加粗 */
+  color: #fbbf24; /* 亮琥珀文字 */
+  background: rgba(245, 158, 11, 0.2); /* 琥珀底 */
+  border: 1px solid rgba(245, 158, 11, 0.45); /* 边框 */
+  padding: 1px 7px; /* 内边距 */
+  border-radius: 999px; /* 胶囊圆角 */
+}
+
+.approval-tool {
+  font-family: var(--mono); /* 等宽工具名 */
+  font-size: 12px; /* 字号 */
+  font-weight: 600; /* 半粗体 */
+}
+
+.approval-file {
+  font-family: var(--mono); /* 等宽文件路径 */
+  font-size: 12px; /* 字号 */
+  color: var(--link); /* 亮蓝 */
+  display: inline-flex; /* 附带增删行统计 */
+  gap: 6px; /* 间距 */
+}
+
+.diff-stat-add {
+  color: #4ade80; /* 新增行数亮绿 */
+}
+
+.diff-stat-del {
+  color: #f87171; /* 删除行数亮红 */
+}
+
+.approval-id {
+  font-family: var(--mono); /* 等宽审批 ID */
+  font-size: 11px; /* 小字 */
+  color: var(--text-muted); /* 次要灰 */
+}
+
+.approval-diff-box {
+  max-height: 300px; /* 超长 Diff 允许局部滚动 */
+  overflow: auto; /* 滚动条 */
+  background: #0b0e14; /* 更深代码背景 */
+  padding: 8px 0; /* 上下留白 */
+  font-family: var(--mono); /* 等宽字体 */
+  font-size: 12px; /* 代码字号 */
+  line-height: 1.5; /* 舒适行高 */
+}
+
+.diff-line {
+  padding: 0 12px; /* 行左右留白 */
+  white-space: pre; /* 保留代码精确缩进 */
+}
+
+.diff-add {
+  background: rgba(34, 197, 94, 0.16); /* 新增行绿底 */
+  color: #86efac; /* 亮绿文字 */
+}
+
+.diff-del {
+  background: rgba(239, 68, 68, 0.16); /* 删除行红底 */
+  color: #fca5a5; /* 亮红文字 */
+}
+
+.diff-hunk {
+  background: rgba(56, 189, 248, 0.12); /* @@ 块头蓝底 */
+  color: var(--link); /* 亮蓝文字 */
+}
+
+.diff-file {
+  color: var(--text-muted); /* 文件头次要灰 */
+  font-weight: 600; /* 加粗 */
+}
+
+.approval-shell-box {
+  padding: 10px 12px; /* 命令预览区内边距 */
+  background: #0b0e14; /* 终端深底 */
+  display: flex; /* 纵向排列命令与元信息 */
+  flex-direction: column; /* 垂直方向 */
+  gap: 6px; /* 间距 */
+}
+
+.approval-shell-cmd {
+  font-family: var(--mono); /* 等宽终端命令 */
+  font-size: 13px; /* 字号 */
+  color: #93c5fd; /* 亮蓝命令 */
+  word-break: break-all; /* 长命令折行 */
+}
+
+.approval-shell-meta {
+  display: flex; /* 横排工作目录与超时 */
+  gap: 14px; /* 间距 */
+  flex-wrap: wrap; /* 允许换行 */
+  font-size: 11px; /* 小字 */
+  color: var(--text-muted); /* 次要灰 */
+  font-family: var(--mono); /* 等宽 */
+}
+
+.approval-footer {
+  padding: 10px 12px; /* 底部操作栏内边距 */
+  border-top: 1px solid var(--border); /* 顶分隔线 */
+  display: flex; /* 输入框与按钮同行 */
+  gap: 8px; /* 间距 */
+  align-items: center; /* 垂直居中 */
+  flex-wrap: wrap; /* 窄屏换行 */
+}
+
+.approval-reason-input {
+  flex: 1; /* 占据剩余宽度 */
+  min-width: 180px; /* 最小宽度 */
+  background: var(--surface-2); /* 深底 */
+  color: var(--text); /* 文字色 */
+  border: 1px solid var(--border); /* 边框 */
+  border-radius: 6px; /* 圆角 */
+  padding: 6px 10px; /* 内边距 */
+  font-size: 12px; /* 字号 */
+}
+
+.approval-btns {
+  display: flex; /* 批准与拒绝按钮并排 */
+  gap: 8px; /* 间距 */
+}
+
+.btn-approve {
+  background: rgba(34, 197, 94, 0.2); /* 绿色底 */
+  color: #86efac; /* 亮绿文字 */
+  border: 1px solid rgba(34, 197, 94, 0.5); /* 绿边框 */
+  border-radius: 7px; /* 圆角 */
+  padding: 6px 12px; /* 内边距 */
+  font-size: 12px; /* 字号 */
+  font-weight: 600; /* 加粗 */
+  cursor: pointer; /* 指针 */
+}
+
+.btn-approve:hover:not(:disabled) {
+  background: rgba(34, 197, 94, 0.32); /* 悬停加深 */
+}
+
+.btn-reject {
+  background: rgba(239, 68, 68, 0.16); /* 红色底 */
+  color: #fca5a5; /* 亮红文字 */
+  border: 1px solid rgba(239, 68, 68, 0.45); /* 红边框 */
+  border-radius: 7px; /* 圆角 */
+  padding: 6px 12px; /* 内边距 */
+  font-size: 12px; /* 字号 */
+  font-weight: 600; /* 加粗 */
+  cursor: pointer; /* 指针 */
+}
+
+.btn-reject:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.28); /* 悬停加深 */
+}
+
+/* 输入区规划模式开关 */
+.composer-main {
+  flex: 1; /* 占满左侧输入区 */
+  display: flex; /* 纵向排列工具条与输入框 */
+  flex-direction: column; /* 垂直方向 */
+  gap: 6px; /* 间距 */
+}
+
+.composer-toolbar {
+  display: flex; /* 横排快捷模式开关 */
+  align-items: center; /* 垂直居中 */
+  gap: 8px; /* 间距 */
+}
+
+.plan-toggle-pill {
+  display: inline-flex; /* 胶囊开关 */
+  align-items: center; /* 垂直居中 */
+  gap: 6px; /* 间距 */
+  padding: 3px 10px; /* 内边距 */
+  border-radius: 999px; /* 胶囊圆角 */
+  font-size: 11px; /* 小字 */
+  background: var(--surface-2); /* 默认深底 */
+  color: var(--text-muted); /* 默认次要色 */
+  border: 1px solid var(--border); /* 细框 */
+  cursor: pointer; /* 指针 */
+}
+
+.plan-toggle-pill.is-on {
+  background: rgba(59, 130, 246, 0.16); /* 开启蓝底 */
+  color: #93c5fd; /* 亮蓝文字 */
+  border-color: rgba(59, 130, 246, 0.45); /* 蓝边框 */
+}
+
+.plan-toggle-dot {
+  width: 6px; /* 状态点宽度 */
+  height: 6px; /* 状态点高度 */
+  border-radius: 50%; /* 圆形 */
+  background: var(--text-muted); /* 关闭灰 */
+}
+
+.plan-toggle-pill.is-on .plan-toggle-dot {
+  background: #60a5fa; /* 开启亮蓝 */
+  box-shadow: 0 0 6px rgba(96, 165, 250, 0.8); /* 微发光 */
+}

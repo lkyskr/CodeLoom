@@ -1,15 +1,24 @@
 <script setup>
 import { computed, reactive } from 'vue' // 导入 Vue 3 计算属性与响应式字典
 import { marked } from 'marked' // 导入轻量 Markdown 解析库
+import ApprovalCard from './ApprovalCard.vue' // 导入 M3 HITL 人工审批面板组件
+import PlanChecklist from './PlanChecklist.vue' // 导入 M3 常驻步骤进度卡片组件
 import ThinkingProcess from './ThinkingProcess.vue' // 导入极简层级折叠思考过程组件
 
-// 定义组件入参：接收单条用户或助手消息对象
+// 定义组件入参：接收单条用户或助手消息对象与全局流式态
 const props = defineProps({
-  msg: { // 消息对象（user 含 text；assistant 含 processItems、finalText、elapsedSec、streaming 等）
+  msg: { // 消息对象（user 含 text；assistant 含 planSteps、pendingApproval、processItems、finalText 等）
     type: Object, // 对象类型
     required: true, // 必传属性
   },
+  isStreaming: { // 当前应用是否处于流式推理中（用于禁用审批重复点击）
+    type: Boolean, // 布尔类型
+    default: false, // 默认空闲
+  },
 })
+
+// 声明向父组件透传的审批决议事件
+const emit = defineEmits(['decide-approval'])
 
 const expandedCitations = reactive({}) // 记录每条代码引用片段卡片的展开/折叠状态
 
@@ -109,13 +118,25 @@ function renderMarkdown(md) {
         <div class="user-bubble">{{ msg.text }}</div>
       </template>
 
-      <!-- 助手消息区域：上方为可折叠思考/工具执行过程，下方为清爽的最终 Markdown 回答 -->
+      <!-- 助手消息区域：常驻步骤进度卡片 + 可折叠思考/工具过程 + HITL 审批面板 + 最终 Markdown 回答 -->
       <template v-else>
+        <PlanChecklist
+          v-if="msg.planSteps && msg.planSteps.length > 0"
+          :steps="msg.planSteps"
+        />
+
         <ThinkingProcess
           :streaming="msg.streaming"
           :status-text="msg.statusText"
           :elapsed-sec="msg.elapsedSec"
           :process-items="msg.processItems"
+        />
+
+        <ApprovalCard
+          v-if="msg.pendingApproval"
+          :approval="msg.pendingApproval"
+          :busy="isStreaming"
+          @decide="(payload) => emit('decide-approval', { msg, ...payload })"
         />
 
         <div
