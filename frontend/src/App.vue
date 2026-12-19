@@ -23,16 +23,53 @@ const messages = ref([]) // 当前会话的消息展示列表
 const inputText = ref('') // 底部输入框当前文本
 const isStreaming = ref(false) // 标记是否正在接收 SSE 流式响应
 const chatListRef = ref(null) // 对话滚动容器的 DOM 引用
+const autoScrollEnabled = ref(true) // 是否允许流式输出时自动贴底滚动（用户向上滚动后自动暂停）
+const AUTO_SCROLL_THRESHOLD = 48 // 判定用户回到容器底部的像素容差阈值
+let isProgrammaticScroll = false // 标记当前 scroll 事件是否由代码自动滚动触发，避免误判为用户操作
 let abortController = null // 用于支持用户中途点击“停止生成”的控制器
 
 /**
- * 等待 Vue 完成本轮 DOM 更新后，将对话列表平滑滚动至底部
+ * 监听鼠标滚轮事件：用户一旦向上滚动，立即解除自动贴底锁定，避免与流式滚动抢夺控制权
+ * @param {WheelEvent} e 鼠标滚轮事件对象
  */
-async function scrollToBottom() {
-  await nextTick() // 等待响应式数据映射为最新 DOM
-  if (chatListRef.value) { // 确认容器已挂载
-    chatListRef.value.scrollTop = chatListRef.value.scrollHeight // 滚动到最底端
+function handleChatWheel(e) {
+  if (e.deltaY < 0) { // 滚轮向上滚动
+    autoScrollEnabled.value = false // 立即暂停自动贴底滚动
   }
+}
+
+/**
+ * 监听对话区滚动事件：区分用户主动浏览与回到最底部，动态开关自动贴底滚动
+ */
+function handleChatScroll() {
+  const el = chatListRef.value // 获取滚动容器 DOM
+  if (!el || isProgrammaticScroll) return // 未挂载或代码触发滚动时跳过
+  const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight // 计算当前视口距底部的像素距离
+  autoScrollEnabled.value = distanceFromBottom <= AUTO_SCROLL_THRESHOLD // 仅在用户滚回底部阈值内时重新恢复自动滚动
+}
+
+/**
+ * 等待 Vue 完成本轮 DOM 更新后，按需将对话列表滚动至底部
+ * @param {boolean} force 是否强制滚动到底部（如用户刚发送新消息或点击“回到底部”按钮）
+ */
+async function scrollToBottom(force = false) {
+  if (!force && !autoScrollEnabled.value) return // 用户正在上方翻看历史时直接跳过自动滚动
+  await nextTick() // 等待响应式数据映射为最新 DOM
+  const el = chatListRef.value // 获取滚动容器 DOM
+  if (!el || (!force && !autoScrollEnabled.value)) return // 再次检查，防止等待期间用户刚好向上滚动
+  isProgrammaticScroll = true // 标记即将执行程序化滚动
+  el.scrollTop = el.scrollHeight // 将滚动条定位到最底端
+  window.requestAnimationFrame(() => { // 下一帧释放程序化滚动锁，恢复监听用户手动滚动
+    isProgrammaticScroll = false // 解除标记
+  })
+}
+
+/**
+ * 点击浮动“回到底部”按钮时重新锁定自动滚动并立即跳到底部
+ */
+function jumpToBottom() {
+  autoScrollEnabled.value = true // 重新开启流式自动跟随
+  scrollToBottom(true) // 强制滚动到最新内容底部
 }
 
 /**
@@ -63,6 +100,7 @@ async function handleNewSession() {
   }
   sessionId.value = makeSessionId() // 切换为新会话 ID
   messages.value = [] // 清空界面消息记录
+  autoScrollEnabled.value = true // 重置新会话默认自动滚动状态
 }
 
 /**
@@ -113,7 +151,8 @@ async function handleSend() {
   messages.value.push(assistantMsg) // 推入响应式数组
   // 取出数组末尾由 Vue 包装后的响应式 Proxy 对象，确保后续属性修改触发视图实时刷新
   const reactiveAssistant = messages.value[messages.value.length - 1]
-  await scrollToBottom() // 滚动到底部展示新消息
+  autoScrollEnabled.value = true // 发送新问题时重新开启自动贴底跟随
+  await scrollToBottom(true) // 强制滚动到底部展示刚发送的新消息
 
   isStreaming.value = true // 锁定发送态
   abortController = new AbortController() // 为本次请求创建独立中断控制器
@@ -272,18 +311,35 @@ onMounted(() => {
         <code>.env.example</code> 为 <code>.env</code>，填入你的大模型 API Key 后重启后端。
       </div>
 
-      <!-- 对话流展示区 -->
-      <section ref="chatListRef" class="chat-list">
-        <div v-if="messages.length === 0" class="empty-state">
-          <h2>欢迎使用 zhc_agent</h2>
-          <p>
-            当前为 <strong>M1 里程碑</strong>：原生手写 Agent Loop + 4 个只读代码工具 + SSE 流式交互。
-          </p>
-          <p class="empty-hint">直接输入关于当前仓库的问题，或点击左侧「快捷提问」观察 Agent 的多步工具调用过程。</p>
-        </div>
+      <!-- 对话流展示区容器（相对定位，承载滚动列表与悬浮“回到底部”按钮） -->
+      <div class="chat-stage">
+        <section
+          ref="chatListRef"
+          class="chat-list"
+          @scroll="handleChatScroll"
+          @wheel.passive="handleChatWheel"
+        >
+          <div v-if="messages.length === 0" class="empty-state">
+            <h2>欢迎使用 zhc_agent</h2>
+            <p>
+              当前为 <strong>M1 里程碑</strong>：原生手写 Agent Loop + 4 个只读代码工具 + SSE 流式交互。
+            </p>
+            <p class="empty-hint">直接输入关于当前仓库的问题，或点击左侧「快捷提问」观察 Agent 的多步工具调用过程。</p>
+          </div>
 
-        <ChatMessage v-for="msg in messages" :key="msg.id" :msg="msg" />
-      </section>
+          <ChatMessage v-for="msg in messages" :key="msg.id" :msg="msg" />
+        </section>
+
+        <!-- 用户向上滚动离开底部时展示便捷回底按钮 -->
+        <button
+          v-if="!autoScrollEnabled && messages.length > 0"
+          type="button"
+          class="scroll-bottom-btn"
+          @click="jumpToBottom"
+        >
+          ↓ 回到底部
+        </button>
+      </div>
 
       <!-- 底部输入与发送/停止控制栏 -->
       <footer class="composer">

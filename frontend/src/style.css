@@ -263,13 +263,43 @@ body,
   border-radius: 4px;
 }
 
+.chat-stage {
+  position: relative; /* 为悬浮“回到底部”按钮提供定位上下文 */
+  flex: 1; /* 占据顶部栏与底部输入区之间的全部剩余高度 */
+  min-height: 0; /* 允许内部滚动区域正常收缩并启用滚动条 */
+  display: flex; /* 弹性布局撑满高度 */
+  flex-direction: column; /* 垂直方向排列 */
+}
+
 .chat-list {
-  flex: 1;
-  overflow-y: auto;
-  padding: 24px 28px;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
+  flex: 1; /* 撑满对话舞台高度 */
+  overflow-y: auto; /* 纵向内容溢出时出现滚动条 */
+  padding: 24px 28px; /* 对话区四周留白 */
+  display: flex; /* 纵向排布消息行 */
+  flex-direction: column; /* 垂直排列 */
+  gap: 20px; /* 消息行间距 */
+}
+
+.scroll-bottom-btn {
+  position: absolute; /* 绝对定位于对话区底部居中 */
+  left: 50%; /* 水平居中基准 */
+  bottom: 14px; /* 距输入栏上方留白 */
+  transform: translateX(-50%); /* 精确居中偏移 */
+  padding: 6px 14px; /* 胶囊按钮内边距 */
+  border-radius: 999px; /* 胶囊圆角 */
+  border: 1px solid var(--border); /* 柔和细边框 */
+  background: rgba(22, 27, 34, 0.92); /* 半透明深色底，避免遮挡生硬 */
+  color: var(--text); /* 高对比文字色 */
+  font-size: 12px; /* 精巧字号 */
+  cursor: pointer; /* 悬停手型指针 */
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); /* 轻量浮层阴影 */
+  backdrop-filter: blur(6px); /* 背景磨砂质感 */
+  transition: border-color 0.15s ease, background 0.15s ease; /* 悬停过渡效果 */
+}
+
+.scroll-bottom-btn:hover {
+  border-color: var(--accent); /* 悬停高亮主题蓝边框 */
+  background: var(--surface-2); /* 略微提亮背景 */
 }
 
 .empty-state {
