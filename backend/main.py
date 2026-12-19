@@ -9,9 +9,10 @@ from fastapi import FastAPI  # 导入 FastAPI 应用核心类
 from fastapi.middleware.cors import CORSMiddleware  # 导入跨域中间件，支持 Vue Vite 开发服务访问
 
 from backend.config import settings  # 导入全局配置单例
-from backend.controller import approval_router, chat_router, m4_router, rag_router, system_router  # 导入全部控制层路由
+from backend.controller import approval_router, chat_router, m4_router, observability_router, rag_router, system_router  # 导入全部控制层路由
 from backend.db import DatabaseManager  # 导入企业级数据库连接池管理器
 from backend.memory import LongTermMemoryManager  # 导入 M4 跨会话长期记忆管理器
+from backend.observability import TraceManager  # 导入 M5 可观测性 Trace 管理器
 from backend.rag import BaseEmbedder, CodebaseIndexer, HybridRetriever, register_rag_tools  # 导入 M2 知识库组件
 from backend.service import ApprovalService, ChatService  # 导入审批与对话持久化业务服务
 from backend.tools import build_default_registry  # 导入默认代码工具注册表构造器
@@ -44,8 +45,8 @@ def create_app(
 
     app = FastAPI(  # 实例化 FastAPI 应用
         title="CodeLoom API",  # OpenAPI 文档标题
-        description="代码库理解与自动修 Bug Web Agent（原生 ReAct + RAG + HITL + 上下文压缩 + 长期记忆 + Multi-Agent + MCP）",  # 接口简介
-        version="0.5.0",  # 升级至 0.5.0（含 M4 上下文工程、长期记忆、Multi-Agent 与 MCP）
+        description="代码库理解与自动修 Bug Web Agent（ReAct + RAG + HITL + Multi-Agent + MCP + Observability）",  # 接口简介
+        version="1.0.0",  # M5 收官里程碑正式升级至 1.0.0
         lifespan=lifespan,  # 挂载生命周期钩子
     )
 
@@ -77,6 +78,7 @@ def create_app(
     app.state.approval_service = ApprovalService(db_manager=db_manager)  # 挂载 M3 HITL 人工审批服务
     app.state.memory_manager = LongTermMemoryManager(db_manager=db_manager)  # 挂载 M4 跨会话长期记忆管理器
     app.state.mcp_manager = MCPManager()  # 挂载 M4 MCP 动态工具管理器
+    app.state.trace_manager = TraceManager(db_manager=db_manager)  # 挂载 M5 可观测性 Trace 管理器
     app.state.indexer = indexer  # 挂载知识库索引器
     app.state.retriever = retriever  # 挂载混合检索器
     app.state.registry = registry  # 挂载包含 RAG、写测与 MCP 扩展能力的全局工具注册表
@@ -88,6 +90,7 @@ def create_app(
     app.include_router(rag_router)  # 挂载 M2 知识库建库与混合检索路由
     app.include_router(approval_router)  # 挂载 M3 HITL 审批查询与恢复执行路由
     app.include_router(m4_router)  # 挂载 M4 长期记忆与 MCP 服务管理路由
+    app.include_router(observability_router)  # 挂载 M5 Trace 链路观测路由
 
     return app  # 返回装配完成的 FastAPI 实例
 

@@ -14,6 +14,7 @@ from backend.agent.loop import run_agent_loop  # 导入原生 ReAct 流式执行
 from backend.agent.multi_agent import run_multi_agent_pipeline  # 导入 M4 Planner->Coder->Reviewer 多智能体编排器
 from backend.config import settings  # 导入全局配置单例
 from backend.memory import LongTermMemoryManager  # 导入 M4 跨会话长期记忆管理器
+from backend.observability import TraceManager  # 导入 M5 可观测性 Trace 管理器
 from backend.schemas import (  # 导入请求与响应校验模型
     ChatRequest,
     CreateSessionRequest,
@@ -95,6 +96,7 @@ async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
     chat_service: ChatService = app_state.chat_service  # 获取对话持久化服务
     approval_service: ApprovalService = app_state.approval_service  # 获取 HITL 人工审批服务
     memory_manager: LongTermMemoryManager = app_state.memory_manager  # 获取 M4 长期记忆管理器
+    trace_manager: TraceManager = app_state.trace_manager  # 获取 M5 可观测性 Trace 管理器
 
     async def event_generator() -> AsyncGenerator[str, None]:
         """内部异步生成器：负责前置校验、加载数据库上下文、实时落库并推送 SSE 帧。"""
@@ -145,10 +147,39 @@ async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
             recalled = memory_manager.recall_memories(repo_root, req.message, top_k=5)  # 召回 Top-5 记忆
             memory_context = memory_manager.format_memories_for_prompt(recalled)  # 格式化为 Prompt 段落
 
+        # 2.8 M5 可观测性：启动本轮 Trace 记录器，自动采集 LLM、工具、压缩与审批 Span
+        trace = trace_manager.start_trace(
+            session_id=req.session_id,
+            turn_id=turn_id,
+            execution_mode=req.execution_mode,
+            model_name=settings.llm_model,
+            user_query=req.message,
+        )
+        tool_args_cache: dict[str, str] = {}  # 缓存 tool_start 入参，供 tool_end 落库 Span 预览
+        last_llm_offset_ms = 0.0  # 记录上一步结束后偏移，用于估算单步 LLM 推理耗时
+
         # 3. 定义每步助手决策、每次工具结果与 HITL 审批挂起的实时落库回调
         def _persist_assistant_step(**kwargs: Any) -> None:
-            """实时保存单步助手决策或最终回答到数据库。"""
+            """实时保存单步助手决策或最终回答到数据库，并同步记录一条 LLM Span。"""
+            nonlocal last_llm_offset_ms  # 更新偏移指针
             chat_service.record_assistant_step(session_id=req.session_id, turn_id=turn_id, **kwargs)
+            usage = kwargs.get("usage") or {}  # 提取本步 Token
+            now_off = trace.elapsed_ms()  # 当前偏移
+            llm_dur = max(1.0, round(now_off - last_llm_offset_ms, 1))  # 估算本步 LLM 耗时
+            trace.add_span(
+                step=int(kwargs.get("step") or 1),
+                span_type="llm",
+                name=settings.llm_model,
+                status="ok",
+                duration_ms=llm_dur,
+                start_offset_ms=last_llm_offset_ms,
+                prompt_tokens=int(usage.get("prompt_tokens", 0) or 0),
+                completion_tokens=int(usage.get("completion_tokens", 0) or 0),
+                total_tokens=int(usage.get("total_tokens", 0) or 0),
+                input_preview=f"step={kwargs.get('step')}",
+                output_preview=str(kwargs.get("content") or f"tool_calls={len(kwargs.get('tool_calls') or [])}"),
+            )
+            last_llm_offset_ms = now_off  # 推进指针
 
         def _persist_tool_result(**kwargs: Any) -> None:
             """实时保存单次工具 Observation 与耗时到数据库。"""
@@ -156,16 +187,29 @@ async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
 
         def _persist_pending_approval(**kwargs: Any) -> dict[str, Any]:
             """持久化待人工审批的高危工具请求并返回标准审批 DTO。"""
-            return approval_service.create_pending_approval(
+            dto = approval_service.create_pending_approval(
                 session_id=req.session_id,
                 turn_id=turn_id,
                 repo_path=str(repo_root),
                 planning_mode=req.planning_mode,
                 **kwargs,
             )
+            trace.add_span(
+                step=int(kwargs.get("step") or 1),
+                span_type="approval",
+                name=str(kwargs.get("tool_name") or "approval"),
+                status="interrupted",
+                duration_ms=0.0,
+                input_preview=str(kwargs.get("arguments_text") or ""),
+                output_preview=f"挂起等待人工审批：{dto.get('approval_id')}",
+            )
+            return dto
 
         # 4. 按 execution_mode 选择单 Agent ReAct 或 M4 Multi-Agent（Planner -> Coder -> Reviewer）
         interrupted = False  # 标记本轮是否因 HITL 审批挂起中断
+        had_error = False  # 标记本轮是否出现错误
+        final_steps = 1  # 记录最终步数
+        final_usage: dict[str, Any] | None = None  # 记录最终汇总 Token
         if req.execution_mode == "multi_agent":  # 多智能体协作编排模式
             event_stream = run_multi_agent_pipeline(
                 user_message=req.message,
@@ -192,10 +236,44 @@ async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
                 on_approval_required=_persist_pending_approval,  # 绑定 M3 HITL 审批挂起落库回调
             )
 
-        async for evt in event_stream:  # 逐帧封装并推向浏览器
-            if evt["event"] == "done" and evt["data"].get("interrupted"):  # 记录是否挂起中断
-                interrupted = True
-            yield format_sse(evt["event"], evt["data"])  # 序列化并立即发送给浏览器
+        async for evt in event_stream:  # 逐帧封装、自动记录 Span 并推向浏览器
+            ev_name = evt["event"]  # 事件类型
+            ev_data = evt["data"]  # 事件载荷
+            if ev_name == "tool_start":  # 缓存工具入参
+                tool_args_cache[str(ev_data.get("call_id") or "")] = str(ev_data.get("arguments") or "")
+            elif ev_name == "tool_end":  # 工具结束时落库一条 Tool Span
+                cid = str(ev_data.get("call_id") or "")
+                trace.add_span(
+                    step=int(ev_data.get("step") or 1),
+                    span_type="tool",
+                    name=str(ev_data.get("name") or "tool"),
+                    status="ok" if ev_data.get("ok") else "error",
+                    duration_ms=float(ev_data.get("duration_ms") or 0.0),
+                    input_preview=tool_args_cache.get(cid, ""),
+                    output_preview=str(ev_data.get("output") or ""),
+                )
+                last_llm_offset_ms = trace.elapsed_ms()  # 更新后续 LLM 起点偏移
+            elif ev_name == "status" and "上下文已自动压缩" in str(ev_data.get("message") or ""):  # 记录压缩 Span
+                trace.add_span(
+                    step=int(ev_data.get("step") or 1),
+                    span_type="compaction",
+                    name="context_compactor",
+                    status="ok",
+                    duration_ms=1.0,
+                    output_preview=str(ev_data.get("message") or ""),
+                )
+            elif ev_name == "error":  # 标记异常
+                had_error = True
+            elif ev_name == "done":  # 汇总终态指标并附带 trace_id 给前端
+                interrupted = bool(ev_data.get("interrupted"))
+                final_steps = int(ev_data.get("steps") or 1)
+                final_usage = ev_data.get("usage")
+                ev_data = {**ev_data, "trace_id": trace.trace_id}  # 附加 trace_id 供前端跳转观测
+            yield format_sse(ev_name, ev_data)  # 序列化并立即发送给浏览器
+
+        # 结束 Trace 并落库总耗时、总 Token 与估算费用
+        trace_status = "interrupted" if interrupted else ("error" if had_error else "completed")  # 判定终态
+        trace.finish(status=trace_status, total_steps=final_steps, usage=final_usage)  # 落库终态汇总
 
         # 5. 本轮完整结束后自动提炼长期记忆（测试命令、代码修改经验与用户约定），沉淀供后续新会话召回
         if settings.long_term_memory_enabled and not interrupted:  # 非挂起态执行自动提炼
