@@ -166,10 +166,10 @@ CodeLoom/
 - MCP（Model Context Protocol）客户端协议与动态工具发现
 
 **任务清单**：
-- [ ] 实现 `agent/context.py`：统计当前消息列表 Token，超过阈值时将早期多轮工具调用压缩为结构化摘要
-- [ ] 实现 `memory/long_term.py`：任务结束后提炼项目级记忆（如“测试命令约定”“常见踩坑点”）存入 SQLite/Qdrant，新会话自动召回注入
-- [ ] 实现 `agent/multi_agent.py`：拆分 `Planner`（只读分析并产出修改计划）→ `Coder`（按计划编码与跑测）→ `Reviewer`（基于 `git diff` 审查边界条件与回归风险），并直接复用 M3 的 `plan_update` SSE 协议与前端步骤 Loading 进度卡片
-- [ ] 实现 `tools/mcp_client.py`：接入至少 1 个外部 MCP Server（如 GitHub MCP 或 SQLite/Filesystem MCP），将其工具动态挂载到 `ToolRegistry`
+- [x] 实现 `agent/context.py`：统计当前消息列表 Token，超过阈值时将早期多轮工具调用压缩为结构化摘要
+- [x] 实现 `memory/long_term.py`：任务结束后提炼项目级记忆（如“测试命令约定”“常见踩坑点”）存入 SQLite/Qdrant，新会话自动召回注入
+- [x] 实现 `agent/multi_agent.py`：拆分 `Planner`（只读分析并产出修改计划）→ `Coder`（按计划编码与跑测）→ `Reviewer`（基于 `git diff` 审查边界条件与回归风险），并直接复用 M3 的 `plan_update` SSE 协议与前端步骤 Loading 进度卡片
+- [x] 实现 `tools/mcp_client.py`：接入至少 1 个外部 MCP Server（如 GitHub MCP 或 SQLite/Filesystem MCP），将其工具动态挂载到 `ToolRegistry`
 
 **验收标准**：
 - 连续执行 15+ 步复杂任务不触发上下文超限；新开会话能记住之前沉淀的项目测试命令或规范；可无缝调用外部 MCP Server 提供的工具。
