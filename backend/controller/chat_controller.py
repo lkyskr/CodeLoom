@@ -1,37 +1,99 @@
-"""对话控制层：提供 SSE 流式 Agent 对话与会话清理接口。"""
+"""对话控制层：提供企业级会话 CRUD（分页列表/详情回放/创建/改名/软删除）与持久化 SSE 流式对话接口。"""
 
 from __future__ import annotations  # 启用延迟类型注解解析
 
+import uuid  # 导入 UUID 工具，用于生成每轮对话的唯一 turn_id 与默认会话 ID
 from collections.abc import AsyncGenerator  # 导入异步生成器类型注解
 from pathlib import Path  # 导入 Path 类处理仓库路径
 from typing import Any  # 导入通用类型注解
 
-from fastapi import APIRouter, Request  # 导入路由分组类与请求上下文对象
+from fastapi import APIRouter, HTTPException, Query, Request  # 导入路由、HTTP 异常与查询参数校验工具
 from fastapi.responses import StreamingResponse  # 导入流式响应类实现 SSE 推送
 
 from backend.agent.loop import run_agent_loop  # 导入原生 ReAct 流式执行器
 from backend.config import settings  # 导入全局配置单例
-from backend.schemas import ChatRequest  # 导入流式对话入参模型
+from backend.schemas import (  # 导入请求与响应校验模型
+    ChatRequest,
+    CreateSessionRequest,
+    RenameSessionRequest,
+    SessionDetailResponse,
+    SessionListResponse,
+    SessionSummary,
+)
+from backend.service import ChatService  # 导入对话持久化业务服务
 from backend.tools import ToolContext  # 导入工具运行时上下文
 from backend.utils import format_sse  # 导入 SSE 事件帧格式化工具
 
 router = APIRouter(prefix="/api", tags=["chat"])  # 创建对话与会话 API 路由分组
 
 
+@router.get("/sessions", response_model=SessionListResponse)
+async def list_sessions(
+    request: Request,  # FastAPI 请求对象
+    limit: int = Query(default=50, ge=1, le=200, description="每页最多返回的会话数"),  # 分页大小
+    offset: int = Query(default=0, ge=0, description="分页偏移量"),  # 偏移量
+) -> SessionListResponse:
+    """分页查询活跃历史会话列表（按最近活跃时间倒序）。"""
+    chat_service: ChatService = request.app.state.chat_service  # 读取业务服务实例
+    data = chat_service.list_sessions(limit=limit, offset=offset)  # 查询数据库
+    return SessionListResponse(**data)  # 校验并返回分页结果
+
+
+@router.post("/sessions", response_model=SessionSummary)
+async def create_session(req: CreateSessionRequest, request: Request) -> SessionSummary:
+    """显式创建一个新会话主记录（支持前端预先生成或后端分配 UUID）。"""
+    chat_service: ChatService = request.app.state.chat_service  # 读取业务服务实例
+    session_id = (req.session_id or "").strip() or str(uuid.uuid4())  # 确定会话 ID
+    repo_str = str(settings.resolve_repo_path(req.repo_path))  # 解析仓库路径
+    summary = chat_service.create_empty_session(  # 落库新建会话
+        session_id=session_id,
+        title=req.title,
+        repo_path=repo_str,
+        model_name=settings.llm_model,
+    )
+    return SessionSummary(**summary)  # 返回新会话摘要
+
+
+@router.get("/sessions/{session_id}/messages", response_model=SessionDetailResponse)
+async def get_session_messages(session_id: str, request: Request) -> SessionDetailResponse:
+    """加载指定会话的完整持久化历史记录，供前端刷新或切换会话时 100% 还原界面。"""
+    chat_service: ChatService = request.app.state.chat_service  # 读取业务服务实例
+    detail = chat_service.get_session_detail(session_id)  # 查询并聚合还原 UI 视图
+    if detail is None:  # 会话不存在或已被软删除
+        raise HTTPException(status_code=404, detail=f"会话 `{session_id}` 不存在或已删除。")  # 返回 404
+    return SessionDetailResponse(**detail)  # 返回完整会话与消息列表
+
+
+@router.patch("/sessions/{session_id}", response_model=SessionSummary)
+async def rename_session(
+    session_id: str,  # 目标会话 ID
+    req: RenameSessionRequest,  # 新标题入参
+    request: Request,  # 请求对象
+) -> SessionSummary:
+    """重命名指定活跃会话的标题。"""
+    chat_service: ChatService = request.app.state.chat_service  # 读取业务服务实例
+    updated = chat_service.rename_session(session_id, req.title)  # 执行改名
+    if updated is None:  # 会话不存在
+        raise HTTPException(status_code=404, detail=f"会话 `{session_id}` 不存在或已删除。")  # 返回 404
+    return SessionSummary(**updated)  # 返回更新后的会话摘要
+
+
 @router.delete("/sessions/{session_id}")
-async def clear_session(session_id: str, request: Request) -> dict[str, Any]:
-    """清空指定会话的内存对话历史，用于前端点击“新建会话”。"""
-    existed = request.app.state.sessions.pop(session_id, None) is not None  # 移除并记录原会话是否存在
-    return {"session_id": session_id, "cleared": existed}  # 返回清理结果
+async def delete_session(session_id: str, request: Request) -> dict[str, Any]:
+    """企业级软删除指定会话（status 置为 deleted，保留审计追溯能力）。"""
+    chat_service: ChatService = request.app.state.chat_service  # 读取业务服务实例
+    deleted = chat_service.delete_session(session_id)  # 执行软删除
+    return {"session_id": session_id, "cleared": deleted}  # 返回删除结果（兼容旧字段名 cleared）
 
 
 @router.post("/chat/stream")
 async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
-    """核心 SSE 流式对话接口：触发原生 Agent Loop 并持续推送结构化事件。"""
-    app_state = request.app.state  # 获取应用状态引用，方便生成器内部访问会话与注册表
+    """核心 SSE 流式对话接口：从数据库还原历史上下文，并在执行每步时实时持久化。"""
+    app_state = request.app.state  # 获取应用状态引用
+    chat_service: ChatService = app_state.chat_service  # 获取对话持久化服务
 
     async def event_generator() -> AsyncGenerator[str, None]:
-        """内部异步生成器：负责前置校验并转发 Agent Loop 产出的每一条事件。"""
+        """内部异步生成器：负责前置校验、加载数据库上下文、实时落库并推送 SSE 帧。"""
         # 校验是否已配置有效模型密钥（测试注入 Mock client 时放行）
         if app_state.llm_client is None and not settings.is_llm_configured:
             yield format_sse(  # 返回清晰的配置指引错误
@@ -50,21 +112,47 @@ async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
             )
             return  # 提前结束流
 
-        history = app_state.sessions.setdefault(req.session_id, [])  # 获取或初始化该会话的消息历史列表
-        history.append({"role": "user", "content": req.message})  # 追加本轮用户提问
+        turn_id = uuid.uuid4().hex[:16]  # 为本轮“提问 -> 工具链 -> 回答”分配唯一轮次 ID
+
+        # 1. 确保会话主记录存在（首次提问自动建档并提取标题），并立即持久化用户提问
+        chat_service.ensure_session(
+            session_id=req.session_id,  # 会话 ID
+            first_message=req.message,  # 首条消息用于自动标题
+            repo_path=str(repo_root),  # 绑定目标仓库路径
+            model_name=settings.llm_model,  # 记录模型名
+        )
+        chat_service.record_user_message(  # 立即落库用户提问，防止中途断连丢记录
+            session_id=req.session_id,
+            turn_id=turn_id,
+            content=req.message,
+        )
+
+        # 2. 从数据库完整还原该会话历史上下文（作为唯一事实源，重启后端也不丢记忆）
+        history = chat_service.load_llm_messages(req.session_id)
 
         tool_ctx = ToolContext(  # 构建本次任务的工具运行上下文
             repo_root=repo_root,  # 锁定目标仓库根目录
             max_output_chars=settings.max_tool_output_chars,  # 设置单次输出截断阈值
         )
 
-        # 启动原生 ReAct 执行循环，将每条内部事件封装为标准 SSE 帧推向客户端
+        # 3. 定义每步助手决策与每次工具结果的实时落库回调
+        def _persist_assistant_step(**kwargs: Any) -> None:
+            """实时保存单步助手决策或最终回答到数据库。"""
+            chat_service.record_assistant_step(session_id=req.session_id, turn_id=turn_id, **kwargs)
+
+        def _persist_tool_result(**kwargs: Any) -> None:
+            """实时保存单次工具 Observation 与耗时到数据库。"""
+            chat_service.record_tool_result(session_id=req.session_id, turn_id=turn_id, **kwargs)
+
+        # 4. 启动原生 ReAct 执行循环，将每条内部事件封装为标准 SSE 帧推向客户端
         async for evt in run_agent_loop(
-            messages=history,  # 传入多轮会话历史（会在内部原地更新）
+            messages=history,  # 传入从数据库还原的多轮上下文
             registry=app_state.registry,  # 传入工具注册表
             tool_ctx=tool_ctx,  # 传入仓库上下文
             cfg=settings,  # 传入全局配置
             client=app_state.llm_client,  # 传入测试客户端或 None
+            on_assistant_step=_persist_assistant_step,  # 绑定助手落库回调
+            on_tool_result=_persist_tool_result,  # 绑定工具结果落库回调
         ):
             yield format_sse(evt["event"], evt["data"])  # 序列化并立即发送给浏览器
 

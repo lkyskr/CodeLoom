@@ -1,19 +1,18 @@
 """原生流式 ReAct Agent Loop 核心引擎模块。
 
-本模块不依赖任何重型框架，手写完整 Agent 执行循环，便于深入掌握底层原理：
+本模块不依赖任何重型框架，手写完整 Agent 执行循环，支持通过可选 recorder 钩子实现每步实时落库：
 1. 维护 System Prompt + 多轮会话历史 messages。
 2. 在最大步数 max_steps 内循环调用 OpenAI 兼容流式接口（stream=True）。
-3. 实时产出文本增量（delta），同时按 index 拼接分片到达的 tool_calls。
-4. 若本轮存在工具调用，依次执行工具并产出 tool_start / tool_end 事件，
-   再将执行结果作为 role="tool" 追加回 messages，驱动下一轮推理。
+3. 实时产出思维链（reasoning）与文本增量（delta），同时按 index 拼接分片到达的 tool_calls。
+4. 每步助手决策与每次工具执行完成后，立即回调持久化记录器落库，防止中途断连丢失轨迹。
 5. 若本轮无工具调用，则写入最终回复并产出 done 事件结束。
 """
 
 from __future__ import annotations  # 启用延迟类型注解解析
 
-import time  # 导入高精度计时器，用于统计单次工具执行耗时
+import time  # 导入高精度计时器，用于统计单次工具执行耗时与整轮耗时
 from collections.abc import AsyncGenerator  # 导入异步生成器类型注解
-from typing import Any  # 导入通用类型注解
+from typing import Any, Callable  # 导入通用类型与回调函数类型注解
 
 from openai import AsyncOpenAI  # 导入 OpenAI 官方异步客户端（兼容各类 OpenAI 协议模型）
 
@@ -37,6 +36,8 @@ async def run_agent_loop(
     tool_ctx: ToolContext,  # 本次运行的仓库上下文环境
     cfg: Settings,  # 全局模型与步数配置
     client: AsyncOpenAI | None = None,  # 可选注入客户端（单元测试时传入 Mock）
+    on_assistant_step: Callable[..., None] | None = None,  # 可选持久化钩子：每步助手输出完成时触发
+    on_tool_result: Callable[..., None] | None = None,  # 可选持久化钩子：每次工具执行完成时触发
 ) -> AsyncGenerator[dict[str, Any], None]:
     """原生 ReAct 流式执行器，以异步生成器形式逐条产出结构化 SSE 事件字典。"""
     llm = client or create_llm_client(cfg)  # 优先使用外部注入客户端，否则按配置新建
@@ -51,7 +52,7 @@ async def run_agent_loop(
 
     # 初始化本次对话的起始时间、Token 消耗累计字典与工具调用计数
     loop_started_at = time.perf_counter()  # 记录整轮对话开始时间，用于计算总思考执行时长
-    total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}  # Token 统计
+    total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}  # 整轮累计 Token 统计
     total_tool_calls = 0  # 工具调用总次数
 
     # 进入核心 ReAct 推理循环，受 max_agent_steps 上限保护防止死循环
@@ -81,17 +82,25 @@ async def run_agent_loop(
             }
             return  # 终止本次推理循环
 
-        assistant_text_parts: list[str] = []  # 收集本轮流式吐出的全部文本片段
+        assistant_text_parts: list[str] = []  # 收集本轮流式吐出的全部正文片段
+        reasoning_parts: list[str] = []  # 收集本轮深度思考思维链片段（供持久化还原）
+        step_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}  # 本步独立 Token 统计
         # 流式模式下，tool_calls 会按 index 分多次到达（如先来函数名，再逐字吐出 JSON 参数）
         tool_calls_acc: dict[int, dict[str, Any]] = {}  # 按 index 归并还原完整 tool_calls
 
         try:  # 逐块消费大模型流式响应
             async for chunk in stream:  # 异步迭代每个流式分片 chunk
                 usage = getattr(chunk, "usage", None)  # 读取厂商可能附带的 Token 统计信息
-                if usage is not None:  # 若存在统计对象则累加
-                    total_usage["prompt_tokens"] += getattr(usage, "prompt_tokens", 0) or 0  # 累加输入 Token
-                    total_usage["completion_tokens"] += getattr(usage, "completion_tokens", 0) or 0  # 累加输出 Token
-                    total_usage["total_tokens"] += getattr(usage, "total_tokens", 0) or 0  # 累加总 Token
+                if usage is not None:  # 若存在统计对象则同时累加到单步与整轮统计
+                    p_tok = getattr(usage, "prompt_tokens", 0) or 0  # 本帧输入 Token
+                    c_tok = getattr(usage, "completion_tokens", 0) or 0  # 本帧输出 Token
+                    t_tok = getattr(usage, "total_tokens", 0) or 0  # 本帧总 Token
+                    step_usage["prompt_tokens"] += p_tok  # 累加本步输入
+                    step_usage["completion_tokens"] += c_tok  # 累加本步输出
+                    step_usage["total_tokens"] += t_tok  # 累加本步总数
+                    total_usage["prompt_tokens"] += p_tok  # 累加整轮输入
+                    total_usage["completion_tokens"] += c_tok  # 累加整轮输出
+                    total_usage["total_tokens"] += t_tok  # 累加整轮总数
 
                 choices = getattr(chunk, "choices", None)  # 读取候选结果列表
                 if not choices:  # 某些纯 usage 尾帧 choices 为空，安全跳过
@@ -100,7 +109,8 @@ async def run_agent_loop(
 
                 # 0. 处理深度思考模型（如 DeepSeek-R1 / QwQ）的思维链增量 reasoning_content
                 reasoning_piece = getattr(delta, "reasoning_content", None)  # 读取思维链增量字段
-                if reasoning_piece:  # 存在思维链片段时实时推送给前端折叠面板
+                if reasoning_piece:  # 存在思维链片段时缓存并实时推送
+                    reasoning_parts.append(reasoning_piece)  # 缓存思维链供落库
                     yield {  # 产出思维链增量事件
                         "event": "reasoning",  # 事件类型：深度思考增量
                         "data": {"content": reasoning_piece, "step": step},  # 思考内容与步号
@@ -143,14 +153,24 @@ async def run_agent_loop(
             return  # 结束推理循环
 
         assistant_text = "".join(assistant_text_parts)  # 拼合本轮模型输出的完整正文
+        reasoning_text = "".join(reasoning_parts) or None  # 拼合本轮完整思维链（为空时存 None）
         ordered_tool_calls = [  # 按槽位索引升序整理本轮全部工具调用请求
             tool_calls_acc[i] for i in sorted(tool_calls_acc.keys())
         ]
 
-        # 分支 A：本轮模型没有调用任何工具 -> 说明模型已给出最终答案，结束 ReAct 循环
+        # 分支 A：本轮模型没有调用任何工具 -> 说明模型已给出最终答案，持久化并结束 ReAct 循环
         if not ordered_tool_calls:  # 工具调用列表为空
-            messages.append({"role": "assistant", "content": assistant_text})  # 将最终回复写入会话历史
+            messages.append({"role": "assistant", "content": assistant_text})  # 将最终回复写入上下文
             elapsed_s = round(time.perf_counter() - loop_started_at, 1)  # 计算整轮思考与执行总耗时（秒）
+            if on_assistant_step is not None:  # 触发持久化钩子保存最终助手回复
+                on_assistant_step(
+                    step=step,  # 当前步号
+                    content=assistant_text,  # 最终回复正文
+                    reasoning_content=reasoning_text,  # 思维链内容
+                    tool_calls=None,  # 无工具调用
+                    usage=step_usage,  # 本步 Token 统计
+                    elapsed_s=elapsed_s,  # 整轮耗时秒数
+                )
             yield {  # 推送完成事件及统计指标
                 "event": "done",  # 事件类型：任务结束
                 "data": {  # 汇总元数据
@@ -162,7 +182,7 @@ async def run_agent_loop(
             }
             return  # 正常结束生成器
 
-        # 分支 B：本轮模型请求调用工具 -> 先补齐缺失 ID，再写入 assistant 消息并逐个执行工具
+        # 分支 B：本轮模型请求调用工具 -> 先补齐缺失 ID，记录并落库 assistant 消息，再逐个执行工具
         for idx, tc in enumerate(ordered_tool_calls):  # 遍历每条待执行工具调用
             if not tc["id"]:  # 兼容个别国产模型流式未返回 id 的边界情况
                 tc["id"] = f"call_step{step}_{idx}"  # 生成确定性的兜底 call_id
@@ -174,15 +194,24 @@ async def run_agent_loop(
                 "tool_calls": ordered_tool_calls,  # 附上完整的工具调用列表
             }
         )
+        if on_assistant_step is not None:  # 立即落库本步带 tool_calls 的助手决策
+            on_assistant_step(
+                step=step,  # 步号
+                content=assistant_text or None,  # 过渡思考文本
+                reasoning_content=reasoning_text,  # 思维链
+                tool_calls=ordered_tool_calls,  # 工具调用列表
+                usage=step_usage,  # 本步 Token 统计
+                elapsed_s=None,  # 非最终回复，耗时置空
+            )
 
-        # 依次执行每个工具，并将观察结果（Observation）回填到 messages
+        # 依次执行每个工具，并将观察结果（Observation）回填到 messages 且实时落库
         for tc in ordered_tool_calls:  # 遍历本轮所有工具调用
             total_tool_calls += 1  # 工具总调用计数加 1
             call_id = tc["id"]  # 当前调用 ID
             tool_name = tc["function"]["name"]  # 目标工具名称
             raw_args = tc["function"]["arguments"]  # 原始 JSON 参数字符串
 
-            yield {  # 推送工具开始事件，前端立即渲染“执行中”折叠卡片
+            yield {  # 推送工具开始事件，前端立即渲染“执行中”条目
                 "event": "tool_start",  # 事件类型：工具开始执行
                 "data": {  # 工具调用元信息
                     "step": step,  # 所属推理步号
@@ -196,7 +225,7 @@ async def run_agent_loop(
             ok, output = await registry.execute(tool_name, raw_args, tool_ctx)  # 经由注册表校验并安全执行工具
             duration_ms = round((time.perf_counter() - t0) * 1000, 1)  # 计算执行耗时（毫秒，保留 1 位小数）
 
-            yield {  # 推送工具结束事件，前端更新卡片状态、耗时与返回结果
+            yield {  # 推送工具结束事件，前端更新状态、耗时与返回结果
                 "event": "tool_end",  # 事件类型：工具执行结束
                 "data": {  # 工具执行结果载荷
                     "step": step,  # 所属步号
@@ -208,7 +237,7 @@ async def run_agent_loop(
                 },
             }
 
-            # 核心闭环：无论工具成功还是报错，都将结果以 role="tool" 追加回对话上下文供下一轮推理
+            # 核心闭环：无论工具成功还是报错，都将结果以 role="tool" 追加回对话上下文并持久化
             messages.append(
                 {
                     "role": "tool",  # 角色固定为 tool
@@ -217,6 +246,15 @@ async def run_agent_loop(
                     "content": output,  # 观察结果文本
                 }
             )
+            if on_tool_result is not None:  # 触发工具执行落库钩子
+                on_tool_result(
+                    step=step,  # 步号
+                    call_id=call_id,  # 调用 ID
+                    tool_name=tool_name,  # 工具名
+                    ok=ok,  # 成功标志
+                    output=output,  # Observation 内容
+                    duration_ms=duration_ms,  # 耗时毫秒
+                )
 
     # 若循环完整跑完 max_agent_steps 仍未收敛，主动触发熔断保护
     yield {  # 推送步数超限提示事件

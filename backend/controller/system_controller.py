@@ -1,4 +1,4 @@
-"""系统控制层：提供健康检查与后端配置/工具元信息查询接口。"""
+"""系统控制层：提供健康检查与后端配置/数据库方言/工具元信息查询接口。"""
 
 from __future__ import annotations  # 启用延迟类型注解解析
 
@@ -12,14 +12,17 @@ router = APIRouter(prefix="/api", tags=["system"])  # 创建系统类 API 路由
 
 
 @router.get("/health")
-async def health() -> dict[str, str]:
-    """健康检查接口，用于快速确认后端服务存活。"""
-    return {"status": "ok"}  # 返回固定存活标识
+async def health(request: Request) -> dict[str, str]:
+    """健康检查接口，返回服务状态与当前已连接的数据库方言类型。"""
+    return {  # 返回健康状态与数据库方言
+        "status": "ok",  # 服务存活标识
+        "db_dialect": request.app.state.db_manager.dialect_name,  # 数据库类型（mysql/postgresql/sqlite）
+    }
 
 
 @router.get("/config", response_model=ConfigResponse)
 async def get_config(request: Request) -> ConfigResponse:
-    """返回后端模型配置状态、默认仓库路径及全部已挂载工具元信息（不泄露 API Key）。"""
+    """返回后端模型配置状态、默认仓库路径、数据库方言及全部已挂载工具元信息（不泄露密钥）。"""
     registry: ToolRegistry = request.app.state.registry  # 从应用全局状态读取工具注册表
     tools = [  # 将每个 ToolSpec 映射为前端可展示的 ToolInfo
         ToolInfo(
@@ -36,5 +39,6 @@ async def get_config(request: Request) -> ConfigResponse:
         llm_base_url=settings.llm_base_url,  # 当前接口 Base URL
         default_repo_path=str(settings.resolve_repo_path()),  # 默认仓库绝对路径
         max_agent_steps=settings.max_agent_steps,  # 最大推理步数
+        db_dialect=request.app.state.db_manager.dialect_name,  # 当前连接的数据库类型
         tools=tools,  # 工具清单
     )

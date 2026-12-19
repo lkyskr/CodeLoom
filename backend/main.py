@@ -1,22 +1,43 @@
-"""FastAPI 后端应用入口模块：仅负责应用装配、CORS 中间件、全局状态初始化与路由挂载。"""
+"""FastAPI 后端应用入口模块：负责应用装配、数据库初始化、优雅生命周期管理与路由挂载。"""
 
 from __future__ import annotations  # 启用延迟类型注解解析
 
-from typing import Any  # 导入通用类型注解
+from collections.abc import AsyncIterator  # 导入异步生命周期上下文迭代器类型
+from contextlib import asynccontextmanager  # 导入异步上下文管理器装饰器
 
 from fastapi import FastAPI  # 导入 FastAPI 应用核心类
 from fastapi.middleware.cors import CORSMiddleware  # 导入跨域中间件，支持 Vue Vite 开发服务访问
 
+from backend.config import settings  # 导入全局配置单例
 from backend.controller import chat_router, system_router  # 导入拆分后的控制层路由
+from backend.db import DatabaseManager  # 导入企业级数据库连接池管理器
+from backend.service import ChatService  # 导入对话持久化业务服务
 from backend.tools import build_default_registry  # 导入默认只读代码工具注册表构造器
 
 
-def create_app() -> FastAPI:
-    """应用工厂函数：创建并装配 FastAPI 实例（便于单元测试与服务模式启动）。"""
+def create_app(*, database_url: str | None = None) -> FastAPI:
+    """应用工厂函数：创建并装配 FastAPI 实例（支持测试时注入独立 database_url）。"""
+    effective_db_url = database_url or settings.database_url  # 优先使用测试注入库，否则使用 .env 配置
+    db_manager = DatabaseManager(  # 初始化 SQLAlchemy 2.0 数据库管理器与连接池
+        database_url=effective_db_url,  # 连接字符串（MySQL / PostgreSQL / SQLite）
+        pool_size=settings.db_pool_size,  # 常驻连接数
+        max_overflow=settings.db_max_overflow,  # 溢出上限
+        pool_recycle=settings.db_pool_recycle,  # 连接防断连回收秒数
+        echo=settings.db_echo,  # SQL 调试日志开关
+    )
+    db_manager.init_tables()  # 幂等初始化 chat_sessions 与 chat_messages 表结构
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        """应用生命周期钩子：退出时优雅释放数据库连接池。"""
+        yield  # 应用正常运行期
+        db_manager.dispose()  # 停服时安全归并并释放所有数据库连接
+
     app = FastAPI(  # 实例化 FastAPI 应用
         title="zhc_agent API",  # OpenAPI 文档标题
-        description="代码库理解与自动修 Bug Web Agent（M1：原生 ReAct + Function Calling + SSE）",  # 接口简介
-        version="0.1.0",  # 当前版本号
+        description="代码库理解与自动修 Bug Web Agent（原生 ReAct + 企业级会话持久化 + SSE）",  # 接口简介
+        version="0.2.0",  # 升级至 0.2.0（含持久化层）
+        lifespan=lifespan,  # 挂载生命周期钩子
     )
 
     # 注册 CORS 中间件，允许本地 Vue 3 + Vite 开发与预览端口跨域访问
@@ -33,14 +54,15 @@ def create_app() -> FastAPI:
         allow_headers=["*"],  # 允许全部请求头
     )
 
-    # 初始化应用级共享状态，供各 controller 通过 request.app.state 访问
+    # 初始化应用级共享依赖，供各 controller 通过 request.app.state 访问
+    app.state.db_manager = db_manager  # 挂载数据库管理器
+    app.state.chat_service = ChatService(db_manager=db_manager)  # 挂载对话持久化业务服务
     app.state.registry = build_default_registry()  # 挂载默认代码工具注册表
-    app.state.sessions: dict[str, list[dict[str, Any]]] = {}  # M1 内存会话字典（M3 将迁移至 SQLite）
     app.state.llm_client = None  # 测试注入点：生产运行为 None，测试可注入 Mock AsyncOpenAI
 
     # 挂载各业务控制层路由
     app.include_router(system_router)  # 挂载系统路由：/api/health、/api/config
-    app.include_router(chat_router)  # 挂载对话路由：/api/chat/stream、/api/sessions/{session_id}
+    app.include_router(chat_router)  # 挂载对话与会话管理路由
 
     return app  # 返回装配完成的 FastAPI 实例
 
