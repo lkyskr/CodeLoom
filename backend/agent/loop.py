@@ -10,6 +10,7 @@
 
 from __future__ import annotations  # 启用延迟类型注解解析
 
+import json  # 导入 JSON 解析模块用于提取 update_plan 步骤数据
 import time  # 导入高精度计时器，用于统计单次工具执行耗时与整轮耗时
 from collections.abc import AsyncGenerator  # 导入异步生成器类型注解
 from typing import Any, Callable  # 导入通用类型与回调函数类型注解
@@ -36,28 +37,50 @@ async def run_agent_loop(
     tool_ctx: ToolContext,  # 本次运行的仓库上下文环境
     cfg: Settings,  # 全局模型与步数配置
     client: AsyncOpenAI | None = None,  # 可选注入客户端（单元测试时传入 Mock）
+    planning_mode: bool = False,  # M3 规划模式开关（True 时强约束先调用 update_plan）
+    start_step: int = 1,  # 起始推理步号（HITL 审批恢复执行时从挂起后继续递增）
+    initial_plan_steps: list[dict[str, Any]] | None = None,  # 恢复执行时继承的当前步骤清单
     on_assistant_step: Callable[..., None] | None = None,  # 可选持久化钩子：每步助手输出完成时触发
     on_tool_result: Callable[..., None] | None = None,  # 可选持久化钩子：每次工具执行完成时触发
+    on_approval_required: Callable[..., dict[str, Any]] | None = None,  # M3 可选 HITL 审批挂起落库钩子
 ) -> AsyncGenerator[dict[str, Any], None]:
-    """原生 ReAct 流式执行器，以异步生成器形式逐条产出结构化 SSE 事件字典。"""
+    """原生 ReAct 流式执行器，支持动态规划清单、HITL 审批挂起与优雅收敛总结。"""
     llm = client or create_llm_client(cfg)  # 优先使用外部注入客户端，否则按配置新建
     openai_tools = registry.to_openai_tools()  # 导出全部工具的 JSON Schema 供模型选择
 
-    # 确保消息列表首位始终是针对当前仓库的最新 System Prompt
-    system_prompt = build_system_prompt(tool_ctx.repo_root)  # 构造系统提示词
+    # 确保消息列表首位始终是针对当前仓库与规划模式的最新 System Prompt
+    system_prompt = build_system_prompt(tool_ctx.repo_root, planning_mode=planning_mode)  # 构造系统提示词
     if not messages or messages[0].get("role") != "system":  # 如果首位还不是 system 消息
         messages.insert(0, {"role": "system", "content": system_prompt})  # 插入到列表开头
     else:  # 首位已是 system 消息
-        messages[0]["content"] = system_prompt  # 刷新仓库路径等上下文信息
+        messages[0]["content"] = system_prompt  # 刷新仓库路径与规划模式上下文
 
-    # 初始化本次对话的起始时间、Token 消耗累计字典、工具调用计数与重复调用记录集合
+    # 初始化本次对话的起始时间、Token 消耗累计字典、工具调用计数、步骤清单与重复调用记录集合
     loop_started_at = time.perf_counter()  # 记录整轮对话开始时间，用于计算总思考执行时长
     total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}  # 整轮累计 Token 统计
     total_tool_calls = 0  # 工具调用总次数
     executed_call_sigs: set[tuple[str, str]] = set()  # 记录本轮已执行过的 `(工具名, 规范化参数)` 防止重复空转
+    current_plan_steps: list[dict[str, Any]] = [dict(s) for s in (initial_plan_steps or [])]  # 跟踪当前动态步骤清单
+
+    def _finalize_plan_steps(step_no: int) -> dict[str, Any] | None:
+        """后端防卡死兜底：本轮结束时自动将所有残留 in_progress/waiting_approval 步骤闭合为 done。"""
+        if not current_plan_steps:  # 本轮未使用规划清单则无须补发
+            return None  # 返回 None
+        changed = False  # 标记是否存在未闭合步骤
+        for item in current_plan_steps:  # 遍历步骤清单
+            if item.get("status") in ("in_progress", "waiting_approval"):  # 捕获未收尾步骤
+                item["status"] = "done"  # 自动闭合为已完成
+                changed = True  # 记录发生变更
+        if not changed:  # 所有步骤均已显式闭合则无需重复发帧
+            return None  # 返回 None
+        return {  # 返回兜底补发的 plan_update SSE 事件
+            "event": "plan_update",
+            "data": {"steps": [dict(s) for s in current_plan_steps], "step": step_no},
+        }
 
     # 进入核心 ReAct 推理循环，受 max_agent_steps 上限保护防止死循环
-    for step in range(1, cfg.max_agent_steps + 1):  # 步数从 1 开始计数
+    safe_start = max(1, start_step)  # 保障起始步号至少为 1
+    for step in range(safe_start, cfg.max_agent_steps + 1):  # 步数从 start_step 递增至上限
         yield {  # 推送当前步状态事件，供前端展示“第 N 步：模型思考中”
             "event": "status",  # 事件类型：状态更新
             "data": {  # 事件载荷
@@ -159,8 +182,11 @@ async def run_agent_loop(
             tool_calls_acc[i] for i in sorted(tool_calls_acc.keys())
         ]
 
-        # 分支 A：本轮模型没有调用任何工具 -> 说明模型已给出最终答案，持久化并结束 ReAct 循环
+        # 分支 A：本轮模型没有调用任何工具 -> 说明模型已给出最终答案，兜底闭合步骤清单、持久化并结束 ReAct 循环
         if not ordered_tool_calls:  # 工具调用列表为空
+            closing_plan_evt = _finalize_plan_steps(step)  # 检查并自动闭合残留进行中步骤
+            if closing_plan_evt is not None:  # 补发最终步骤清单状态，避免前端残留 Loading 转圈
+                yield closing_plan_evt
             messages.append({"role": "assistant", "content": assistant_text})  # 将最终回复写入上下文
             elapsed_s = round(time.perf_counter() - loop_started_at, 1)  # 计算整轮思考与执行总耗时（秒）
             if on_assistant_step is not None:  # 触发持久化钩子保存最终助手回复
@@ -179,6 +205,7 @@ async def run_agent_loop(
                     "tool_calls": total_tool_calls,  # 本次累计调用工具次数
                     "duration_s": elapsed_s,  # 总耗时（秒）
                     "usage": total_usage,  # Token 使用统计
+                    "interrupted": False,  # 正常结束，非审批中断
                 },
             }
             return  # 正常结束生成器
@@ -225,7 +252,47 @@ async def run_agent_loop(
             }
 
             t0 = time.perf_counter()  # 记录工具开始执行时间戳
-            if call_sig in executed_call_sigs:  # 拦截本轮已执行过的完全相同工具调用，避免死循环浪费 Token
+            spec = registry.get(tool_name)  # 查询工具规格判断是否需要 HITL 人工审批
+
+            # M3 HITL 拦截点：若工具标记 requires_approval 且注册了审批挂起钩子，先做预检并挂起等待人工批准
+            if spec is not None and spec.requires_approval and on_approval_required is not None:
+                preview_ok, preview_or_err = registry.prepare_approval_preview(tool_name, raw_args, tool_ctx)  # 预检并生成 Diff/命令预览
+                if not preview_ok:  # 参数或安全预检未通过：直接将报错作为 Observation 回传模型自纠，不弹出无效审批
+                    ok = False  # 标记失败
+                    output = str(preview_or_err)  # 透传预检错误详情
+                else:  # 预检通过：落库待审批记录、切换步骤状态为 waiting_approval 并安全挂起本轮流
+                    approval_dto = on_approval_required(
+                        step=step,  # 当前步号
+                        call_id=call_id,  # 工具调用 ID
+                        tool_name=tool_name,  # 工具名
+                        arguments_text=raw_args,  # 原始 JSON 参数
+                        preview=preview_or_err,  # 结构化 Diff 或命令预览
+                    )
+                    if current_plan_steps:  # 若存在步骤清单，将当前进行中步骤同步切换为 waiting_approval
+                        for p_item in current_plan_steps:  # 遍历步骤
+                            if p_item.get("status") == "in_progress":  # 命中当前步
+                                p_item["status"] = "waiting_approval"  # 标为等待审批
+                        yield {  # 推送步骤状态变更事件
+                            "event": "plan_update",
+                            "data": {"steps": [dict(s) for s in current_plan_steps], "step": step},
+                        }
+                    yield {  # 推送 HITL 审批请求事件供前端渲染 Diff/命令审批卡片
+                        "event": "approval_required",
+                        "data": approval_dto,
+                    }
+                    yield {  # 推送中断态 done 事件，前端释放发送锁并等待用户点击“批准/拒绝”
+                        "event": "done",
+                        "data": {
+                            "steps": step,
+                            "tool_calls": total_tool_calls,
+                            "duration_s": round(time.perf_counter() - loop_started_at, 1),
+                            "usage": total_usage,
+                            "interrupted": True,
+                            "pending_approval_id": approval_dto.get("approval_id", ""),
+                        },
+                    }
+                    return  # 安全挂起退出当前流，等待人工决议后从数据库恢复
+            elif tool_name != "update_plan" and call_sig in executed_call_sigs:  # 拦截本轮重复的只读工具调用
                 ok = True  # 返回友好提示而非异常
                 output = (  # 引导模型直接复用前文已有结果并收敛作答
                     f"提示：本轮对话已使用完全相同的参数调用过 `{tool_name}`，"
@@ -233,8 +300,23 @@ async def run_agent_loop(
                 )
             else:  # 首次调用该参数组合，正常执行并登记签名
                 ok, output = await registry.execute(tool_name, raw_args, tool_ctx)  # 经由注册表校验并安全执行工具
-                if ok:  # 仅对成功执行的结果登记去重签名（报错允许修正后重试）
+                if ok and tool_name != "update_plan":  # 仅对非规划类工具登记去重签名（规划允许重复刷新）
                     executed_call_sigs.add(call_sig)  # 写入去重集合
+                if ok and tool_name == "update_plan":  # 规划工具执行成功后立即推送 plan_update 刷新前端 Loading 卡片
+                    try:  # 解析最新 steps 数组
+                        parsed_plan = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                        if isinstance(parsed_plan, dict) and isinstance(parsed_plan.get("steps"), list):
+                            current_plan_steps = [
+                                {"title": str(s.get("title", "")), "status": str(s.get("status", "pending"))}
+                                for s in parsed_plan["steps"]
+                                if isinstance(s, dict) and s.get("title")
+                            ]
+                            yield {  # 推送动态步骤清单 SSE 事件
+                                "event": "plan_update",
+                                "data": {"steps": [dict(s) for s in current_plan_steps], "step": step},
+                            }
+                    except Exception:  # 解析异常静默跳过，不影响工具主链路
+                        pass
             duration_ms = round((time.perf_counter() - t0) * 1000, 1)  # 计算执行耗时（毫秒，保留 1 位小数）
 
             # 步数预算软提醒：当剩余步数 <= 2 且为本步最后一条工具结果时，提醒模型尽快收敛作答
@@ -356,7 +438,10 @@ async def run_agent_loop(
     final_wrap_text = "".join(wrap_text_parts).strip()  # 拼合最终总结正文
     final_wrap_reasoning = "".join(wrap_reasoning_parts) or None  # 拼合思维链
     elapsed_s = round(time.perf_counter() - loop_started_at, 1)  # 计算总耗时（秒）
-    if final_wrap_text:  # 成功产出总结时追加温和的步数收敛脚注并持久化
+    if final_wrap_text:  # 成功产出总结时追加温和的步数收敛脚注、闭合步骤清单并持久化
+        closing_plan_evt = _finalize_plan_steps(cfg.max_agent_steps)  # 兜底闭合残留进行中步骤
+        if closing_plan_evt is not None:  # 补发最终步骤清单状态
+            yield closing_plan_evt
         note = f"\n\n> 提示：本次调研已达单轮最大步数上限（{cfg.max_agent_steps} 步），以上结论已基于已读取的代码自动收敛总结。"  # 温和提示
         yield {"event": "delta", "data": {"content": note, "step": cfg.max_agent_steps}}  # 流式追加脚注
         full_final = final_wrap_text + note  # 合并完整正文用于落库
