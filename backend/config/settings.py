@@ -34,8 +34,18 @@ class Settings(BaseSettings):
     db_pool_recycle: int = 3600  # 连接回收周期（秒），防止 MySQL 8 小时空闲断连
     db_echo: bool = False  # 是否在控制台打印底层 SQL 日志（调试排查时可开启）
 
-    # ===== 向量数据库配置（M2 知识库阶段使用） =====
+    # ===== 向量数据库与知识库检索配置（M2 Agentic RAG 使用） =====
     qdrant_url: str = "http://127.0.0.1:6333"  # 本地独立 Qdrant 服务端 HTTP 地址
+    qdrant_collection: str = "codeloom_codebase"  # Qdrant 默认代码知识库集合名称
+    embedding_provider: str = "auto"  # 向量化模式：auto（有独立 Key 走远程否则本地）/ local / openai
+    embedding_api_key: str = ""  # Embedding 接口密钥（留空且 provider=openai 时回退使用 llm_api_key）
+    embedding_base_url: str = ""  # Embedding 接口地址（留空时回退使用 llm_base_url）
+    embedding_model: str = "text-embedding-3-small"  # 远程 Embedding 模型名称
+    embedding_batch_size: int = 32  # 单次批量向量化文本条数上限
+    rerank_enabled: bool = True  # 是否启用精排阶段（Rerank）
+    rerank_api_url: str = ""  # 可选外部 Rerank HTTP 接口（如 SiliconFlow / Jina / Cohere）
+    rerank_api_key: str = ""  # 可选外部 Rerank 接口密钥
+    rerank_model: str = ""  # 可选外部 Rerank 模型名称
 
     @property
     def is_llm_configured(self) -> bool:
