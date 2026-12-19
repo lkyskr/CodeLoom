@@ -47,6 +47,13 @@ class Settings(BaseSettings):
     rerank_api_key: str = ""  # 可选外部 Rerank 接口密钥
     rerank_model: str = ""  # 可选外部 Rerank 模型名称
 
+    # ===== 上下文工程与 M4 长期记忆 / MCP 配置 =====
+    context_max_tokens: int = 32000  # 单次请求消息列表估算 Token 上限，超出自动触发历史压缩（Compaction）
+    context_keep_recent_messages: int = 8  # 触发压缩时完整保留的最新消息条数（自动对齐至非 tool 边界）
+    context_tool_preview_chars: int = 500  # 历史摘要中保留单条工具观察片段的最大字符数
+    long_term_memory_enabled: bool = True  # 是否启用跨会话项目长期记忆自动召回与提炼
+    mcp_servers_json: str = "[]"  # 可选启动时预配置的 MCP Server JSON 数组（支持运行时通过 API 动态挂载）
+
     @property
     def is_llm_configured(self) -> bool:
         """判断用户是否已经填入了真实有效的 LLM API Key。"""

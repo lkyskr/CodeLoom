@@ -17,6 +17,7 @@ from typing import Any, Callable  # 导入通用类型与回调函数类型注�
 
 from openai import AsyncOpenAI  # 导入 OpenAI 官方异步客户端（兼容各类 OpenAI 协议模型）
 
+from backend.agent.context import ContextCompactor  # 导入 M4 上下文窗口预算控制与历史压缩器
 from backend.agent.prompts import build_system_prompt  # 导入系统提示词构造函数
 from backend.config import Settings  # 导入全局配置类型
 from backend.tools.registry import ToolContext, ToolRegistry  # 导入工具上下文与注册表
@@ -61,6 +62,11 @@ async def run_agent_loop(
     total_tool_calls = 0  # 工具调用总次数
     executed_call_sigs: set[tuple[str, str]] = set()  # 记录本轮已执行过的 `(工具名, 规范化参数)` 防止重复空转
     current_plan_steps: list[dict[str, Any]] = [dict(s) for s in (initial_plan_steps or [])]  # 跟踪当前动态步骤清单
+    compactor = ContextCompactor(  # 实例化 M4 上下文压缩器，防止长任务撑爆上下文窗口
+        max_tokens=cfg.context_max_tokens,  # Token 预算阈值
+        keep_recent_messages=cfg.context_keep_recent_messages,  # 保留最新消息数
+        tool_preview_chars=cfg.context_tool_preview_chars,  # 工具摘要字符数
+    )
 
     def _finalize_plan_steps(step_no: int) -> dict[str, Any] | None:
         """后端防卡死兜底：本轮结束时自动将所有残留 in_progress/waiting_approval 步骤闭合为 done。"""
@@ -81,6 +87,19 @@ async def run_agent_loop(
     # 进入核心 ReAct 推理循环，受 max_agent_steps 上限保护防止死循环
     safe_start = max(1, start_step)  # 保障起始步号至少为 1
     for step in range(safe_start, cfg.max_agent_steps + 1):  # 步数从 start_step 递增至上限
+        # M4 上下文工程：每步调用模型前自动检查 Token 预算，超限时折叠早期工具轨迹防止上下文溢出
+        compact_res = compactor.compact_if_needed(messages)  # 执行窗口检查与按需压缩
+        if compact_res.compacted:  # 若触发压缩则原地替换工作上下文并通知前端
+            messages[:] = compact_res.messages  # 更新当前推理上下文
+            yield {  # 推送上下文压缩提示
+                "event": "status",
+                "data": {
+                    "step": step,
+                    "max_steps": cfg.max_agent_steps,
+                    "message": f"上下文已自动压缩（{compact_res.before_tokens} → {compact_res.after_tokens} Tokens，折叠 {compact_res.removed_messages} 条早期消息）",
+                },
+            }
+
         yield {  # 推送当前步状态事件，供前端展示“第 N 步：模型思考中”
             "event": "status",  # 事件类型：状态更新
             "data": {  # 事件载荷
