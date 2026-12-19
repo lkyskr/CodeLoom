@@ -87,7 +87,7 @@ export async function deleteSession(sessionId) {
  * @param {AbortSignal} params.signal 用于手动中断流式请求的 AbortSignal
  * @param {(eventName: string, data: Object) => void} params.onEvent 收到单条事件时的回调函数
  */
-export async function streamChat({ sessionId, message, repoPath, planningMode = false, signal, onEvent }) {
+export async function streamChat({ sessionId, message, repoPath, planningMode = false, executionMode = 'single', signal, onEvent }) {
   const res = await fetch('/api/chat/stream', { // 向后端 SSE 流式接口发起 POST 请求
     method: 'POST', // 使用 POST 传递较长的对话内容与参数
     headers: { 'Content-Type': 'application/json' }, // 声明 JSON 请求体
@@ -96,6 +96,7 @@ export async function streamChat({ sessionId, message, repoPath, planningMode = 
       message, // 用户消息文本
       repo_path: repoPath || null, // 目标仓库路径，为空时传 null 使用后端默认值
       planning_mode: Boolean(planningMode), // M3 规划模式开关
+      execution_mode: executionMode || 'single', // M4 执行模式（single / multi_agent）
     }),
     signal, // 绑定取消信号，支持前端点击“停止生成”
   })
@@ -319,4 +320,81 @@ export async function streamApprovalDecision({ approvalId, approved, reason = ''
     }
   }
   if (buffer.trim()) dispatchBlock(buffer) // 冲刷末尾残留事件
+}
+
+/**
+ * 查询指定仓库沉淀的全部跨会话长期记忆
+ * @param {string} repoPath 目标仓库路径
+ * @returns {Promise<Array>} 记忆列表
+ */
+export async function fetchMemories(repoPath = '') {
+  const query = repoPath ? `?repo_path=${encodeURIComponent(repoPath)}` : '' // 拼接路径参数
+  const res = await fetch(`/api/memories${query}`) // 发起 GET 请求
+  if (!res.ok) throw new Error(`加载长期记忆失败 (${res.status})`) // 抛出异常
+  return res.json() // 返回记忆数组
+}
+
+/**
+ * 手动新增或更新一条项目级长期记忆
+ * @param {{repoPath: string, category: string, title: string, content: string}} payload 记忆内容
+ * @returns {Promise<Object>} 保存后的记忆对象
+ */
+export async function createMemory({ repoPath = '', category = 'convention', title, content }) {
+  const res = await fetch('/api/memories', { // 发起 POST 请求
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ repo_path: repoPath || null, category, title, content }),
+  })
+  if (!res.ok) throw new Error(`保存长期记忆失败 (${res.status})`)
+  return res.json()
+}
+
+/**
+ * 删除指定 ID 的长期记忆
+ * @param {string} memoryId 记忆主键
+ * @returns {Promise<Object>} 删除结果
+ */
+export async function deleteMemory(memoryId) {
+  const res = await fetch(`/api/memories/${encodeURIComponent(memoryId)}`, { method: 'DELETE' }) // 发起 DELETE
+  if (!res.ok) throw new Error(`删除长期记忆失败 (${res.status})`)
+  return res.json()
+}
+
+/**
+ * 查询全部已连接的 MCP Server 及其动态发现的工具列表
+ * @returns {Promise<Array>} MCP 服务列表
+ */
+export async function fetchMcpServers() {
+  const res = await fetch('/api/mcp/servers') // 发起 GET 查询
+  if (!res.ok) throw new Error(`查询 MCP 服务失败 (${res.status})`)
+  return res.json()
+}
+
+/**
+ * 动态连接外部 stdio MCP Server（或一键连接内置示例 MCP Server）
+ * @param {Object} payload 连接参数
+ * @returns {Promise<Object>} 已连接服务详情
+ */
+export async function connectMcpServer(payload) {
+  const res = await fetch('/api/mcp/connect', { // 发起 POST 连接
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    const errText = await res.text()
+    throw new Error(`连接 MCP 服务失败 (${res.status}): ${errText}`)
+  }
+  return res.json()
+}
+
+/**
+ * 断开指定名称的 MCP Server 并卸载其动态工具
+ * @param {string} serverName 服务名称
+ * @returns {Promise<Object>} 断开结果
+ */
+export async function disconnectMcpServer(serverName) {
+  const res = await fetch(`/api/mcp/servers/${encodeURIComponent(serverName)}`, { method: 'DELETE' })
+  if (!res.ok) throw new Error(`断开 MCP 服务失败 (${res.status})`)
+  return res.json()
 }

@@ -12,6 +12,7 @@ import {
 } from './api/agent'
 import ChatMessage from './components/ChatMessage.vue' // 导入消息渲染组件
 import KnowledgeBasePanel from './components/KnowledgeBasePanel.vue' // 导入 M2 知识库管理抽屉面板
+import MemoryMcpDrawer from './components/MemoryMcpDrawer.vue' // 导入 M4 长期记忆与 MCP 动态工具抽屉面板
 import Sidebar from './components/Sidebar.vue' // 导入左侧边栏组件
 
 const ACTIVE_SESSION_STORAGE_KEY = 'codeloom_active_session_id' // 浏览器本地仅保存当前选中会话指针（真实数据在服务端数据库）
@@ -56,7 +57,9 @@ const configError = ref('') // 拉取后端配置失败时的错误文案
 const repoPath = ref('') // 当前用户指定的目标代码仓库路径
 const ragStatus = ref(null) // M2 代码知识库索引状态（Qdrant 连通性、已索引文件数等）
 const kbOpen = ref(false) // 知识库管理抽屉面板的展开开关
+const m4DrawerOpen = ref(false) // M4 长期记忆与 MCP 管理抽屉开关
 const planningMode = ref(true) // M3 规划模式开关（默认开启：复杂任务先列步骤再逐步 Loading 执行）
+const executionMode = ref('single') // M4 执行模式：single（单 Agent）或 multi_agent（Planner->Coder->Reviewer）
 const sessionId = ref(readActiveSessionPointer() || makeSessionId()) // 当前活动会话 ID
 const sessions = ref([]) // 从后端数据库加载的活跃历史会话列表
 const messages = ref([]) // 当前会话的消息展示列表
@@ -369,6 +372,7 @@ async function handleSend() {
       message: text, // 传入用户消息
       repoPath: repoPath.value.trim(), // 传入目标仓库路径
       planningMode: planningMode.value, // 传入 M3 规划模式开关
+      executionMode: executionMode.value, // 传入 M4 执行模式（单 Agent 或 Multi-Agent）
       signal: abortController.signal, // 传入取消信号
       onEvent: (eventName, data) => applyAgentEvent(reactiveAssistant, toolMap, stepState, eventName, data),
     })
@@ -478,8 +482,16 @@ onMounted(async () => {
     <main class="main-panel">
       <!-- 顶部导航栏 -->
       <header class="topbar">
-        <div class="topbar-title">代码库理解工作台（原生 ReAct + 企业级持久化 + M2 Agentic RAG）</div>
+        <div class="topbar-title">代码库理解工作台（ReAct · RAG · HITL · Multi-Agent · MCP）</div>
         <div class="topbar-actions">
+          <button
+            type="button"
+            class="btn-kb"
+            title="打开项目长期记忆与外部 MCP 工具管理面板"
+            @click="m4DrawerOpen = true"
+          >
+            <span>记忆 & MCP</span>
+          </button>
           <button
             type="button"
             class="btn-kb"
@@ -555,6 +567,17 @@ onMounted(async () => {
               <span class="plan-toggle-dot" />
               <span>规划模式：{{ planningMode ? '已开启' : '自动' }}</span>
             </button>
+            <button
+              type="button"
+              class="plan-toggle-pill"
+              :class="{ 'is-on': executionMode === 'multi_agent' }"
+              :disabled="isStreaming"
+              title="切换单 Agent ReAct 或 Planner → Coder → Reviewer 多智能体上下文隔离编排"
+              @click="executionMode = executionMode === 'multi_agent' ? 'single' : 'multi_agent'"
+            >
+              <span class="plan-toggle-dot" />
+              <span>编排模式：{{ executionMode === 'multi_agent' ? 'Multi-Agent (Plan→Code→Review)' : '单 Agent' }}</span>
+            </button>
           </div>
           <textarea
             v-model="inputText"
@@ -584,6 +607,14 @@ onMounted(async () => {
       @close="kbOpen = false"
       @update:repo-path="(val) => { repoPath = val }"
       @status-updated="(next) => { ragStatus = next }"
+    />
+
+    <!-- M4 项目长期记忆与 MCP 动态工具管理抽屉 -->
+    <MemoryMcpDrawer
+      :open="m4DrawerOpen"
+      :repo-path="repoPath"
+      @close="m4DrawerOpen = false"
+      @tools-changed="loadConfig()"
     />
   </div>
 </template>
