@@ -12,6 +12,10 @@ from backend.schemas.chat import (  # 导入对话、会话列表与系统配置
     ToolInfo,
 )
 
+from backend.schemas.approval import (  # 导入 M3 HITL 人工审批数据模型
+    ApprovalDecisionRequest,
+    ApprovalItemResponse,
+)
 from backend.schemas.rag import (  # 导入 M2 知识库索引与混合检索数据模型
     RagIndexRequest,
     RagIndexSummaryResponse,
@@ -22,6 +26,8 @@ from backend.schemas.rag import (  # 导入 M2 知识库索引与混合检索数
 
 # 声明本包对外暴露的公共符号列表
 __all__ = [
+    "ApprovalDecisionRequest",
+    "ApprovalItemResponse",
     "ChatRequest",
     "ConfigResponse",
     "CreateSessionRequest",

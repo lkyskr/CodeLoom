@@ -20,7 +20,7 @@ from backend.schemas import (  # 导入请求与响应校验模型
     SessionListResponse,
     SessionSummary,
 )
-from backend.service import ChatService  # 导入对话持久化业务服务
+from backend.service import ApprovalService, ChatService  # 导入审批与对话持久化业务服务
 from backend.tools import ToolContext  # 导入工具运行时上下文
 from backend.utils import format_sse  # 导入 SSE 事件帧格式化工具
 
@@ -91,6 +91,7 @@ async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
     """核心 SSE 流式对话接口：从数据库还原历史上下文，并在执行每步时实时持久化。"""
     app_state = request.app.state  # 获取应用状态引用
     chat_service: ChatService = app_state.chat_service  # 获取对话持久化服务
+    approval_service: ApprovalService = app_state.approval_service  # 获取 HITL 人工审批服务
 
     async def event_generator() -> AsyncGenerator[str, None]:
         """内部异步生成器：负责前置校验、加载数据库上下文、实时落库并推送 SSE 帧。"""
@@ -135,7 +136,7 @@ async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
             max_output_chars=settings.max_tool_output_chars,  # 设置单次输出截断阈值
         )
 
-        # 3. 定义每步助手决策与每次工具结果的实时落库回调
+        # 3. 定义每步助手决策、每次工具结果与 HITL 审批挂起的实时落库回调
         def _persist_assistant_step(**kwargs: Any) -> None:
             """实时保存单步助手决策或最终回答到数据库。"""
             chat_service.record_assistant_step(session_id=req.session_id, turn_id=turn_id, **kwargs)
@@ -144,6 +145,16 @@ async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
             """实时保存单次工具 Observation 与耗时到数据库。"""
             chat_service.record_tool_result(session_id=req.session_id, turn_id=turn_id, **kwargs)
 
+        def _persist_pending_approval(**kwargs: Any) -> dict[str, Any]:
+            """持久化待人工审批的高危工具请求并返回标准审批 DTO。"""
+            return approval_service.create_pending_approval(
+                session_id=req.session_id,
+                turn_id=turn_id,
+                repo_path=str(repo_root),
+                planning_mode=req.planning_mode,
+                **kwargs,
+            )
+
         # 4. 启动原生 ReAct 执行循环，将每条内部事件封装为标准 SSE 帧推向客户端
         async for evt in run_agent_loop(
             messages=history,  # 传入从数据库还原的多轮上下文
@@ -151,8 +162,10 @@ async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
             tool_ctx=tool_ctx,  # 传入仓库上下文
             cfg=settings,  # 传入全局配置
             client=app_state.llm_client,  # 传入测试客户端或 None
+            planning_mode=req.planning_mode,  # 传入前端规划模式开关
             on_assistant_step=_persist_assistant_step,  # 绑定助手落库回调
             on_tool_result=_persist_tool_result,  # 绑定工具结果落库回调
+            on_approval_required=_persist_pending_approval,  # 绑定 M3 HITL 审批挂起落库回调
         ):
             yield format_sse(evt["event"], evt["data"])  # 序列化并立即发送给浏览器
 

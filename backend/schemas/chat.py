@@ -13,6 +13,10 @@ class ChatRequest(BaseModel):
         default=None,  # 默认值为 None
         description="目标代码仓库路径（为空时使用 .env 中的 DEFAULT_REPO_PATH）",  # 字段说明
     )
+    planning_mode: bool = Field(  # M3 规划模式开关：开启后强约束 Agent 第 1 步先输出步骤清单
+        default=False,  # 默认关闭（由模型按复杂度自主决定）
+        description="是否开启规划模式（强制先调用 update_plan 拆解步骤再逐步执行）",  # 字段说明
+    )
 
 
 class CreateSessionRequest(BaseModel):
@@ -78,5 +82,8 @@ class ConfigResponse(BaseModel):
     tools: list[ToolInfo]  # 当前已挂载的全部工具元信息列表
 
 
-# 定义统一 SSE 事件类型集合（包含 reasoning 支持深度思考模型的思维链流式推送）
-SSEEventType = Literal["status", "reasoning", "delta", "tool_start", "tool_end", "error", "done"]
+# 定义统一 SSE 事件类型集合（含 M1 思维链/正文/工具与 M3 动态规划/人工审批事件）
+SSEEventType = Literal[
+    "status", "reasoning", "delta", "tool_start", "tool_end",
+    "plan_update", "approval_required", "error", "done",
+]

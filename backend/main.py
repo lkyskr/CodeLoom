@@ -9,10 +9,10 @@ from fastapi import FastAPI  # 导入 FastAPI 应用核心类
 from fastapi.middleware.cors import CORSMiddleware  # 导入跨域中间件，支持 Vue Vite 开发服务访问
 
 from backend.config import settings  # 导入全局配置单例
-from backend.controller import chat_router, rag_router, system_router  # 导入拆分后的控制层路由
+from backend.controller import approval_router, chat_router, rag_router, system_router  # 导入拆分后的控制层路由
 from backend.db import DatabaseManager  # 导入企业级数据库连接池管理器
 from backend.rag import BaseEmbedder, CodebaseIndexer, HybridRetriever, register_rag_tools  # 导入 M2 知识库组件
-from backend.service import ChatService  # 导入对话持久化业务服务
+from backend.service import ApprovalService, ChatService  # 导入审批与对话持久化业务服务
 from backend.tools import build_default_registry  # 导入默认只读代码工具注册表构造器
 
 
@@ -41,8 +41,8 @@ def create_app(
 
     app = FastAPI(  # 实例化 FastAPI 应用
         title="CodeLoom API",  # OpenAPI 文档标题
-        description="代码库理解与自动修 Bug Web Agent（原生 ReAct + 企业级会话持久化 + M2 Agentic RAG + SSE）",  # 接口简介
-        version="0.3.0",  # 升级至 0.3.0（含 M2 代码知识库与 Agentic RAG）
+        description="代码库理解与自动修 Bug Web Agent（原生 ReAct + 持久化 + Agentic RAG + 动态规划 + HITL 审批）",  # 接口简介
+        version="0.4.0",  # 升级至 0.4.0（含 M3 写代码、跑测与 HITL 审批闭环）
         lifespan=lifespan,  # 挂载生命周期钩子
     )
 
@@ -71,15 +71,17 @@ def create_app(
 
     app.state.db_manager = db_manager  # 挂载数据库管理器
     app.state.chat_service = ChatService(db_manager=db_manager)  # 挂载对话持久化业务服务
+    app.state.approval_service = ApprovalService(db_manager=db_manager)  # 挂载 M3 HITL 人工审批服务
     app.state.indexer = indexer  # 挂载知识库索引器
     app.state.retriever = retriever  # 挂载混合检索器
-    app.state.registry = registry  # 挂载包含 RAG 工具的全局工具注册表
+    app.state.registry = registry  # 挂载包含 RAG 与写测工具的全局工具注册表
     app.state.llm_client = None  # 测试注入点：生产运行为 None，测试可注入 Mock AsyncOpenAI
 
     # 挂载各业务控制层路由
     app.include_router(system_router)  # 挂载系统路由：/api/health、/api/config
     app.include_router(chat_router)  # 挂载对话与会话管理路由
     app.include_router(rag_router)  # 挂载 M2 知识库建库与混合检索路由
+    app.include_router(approval_router)  # 挂载 M3 HITL 审批查询与恢复执行路由
 
     return app  # 返回装配完成的 FastAPI 实例
 
