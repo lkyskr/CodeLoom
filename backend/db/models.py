@@ -140,3 +140,72 @@ class ProjectMemory(Base):
     hit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 被新会话召回命中次数
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)  # 创建 UTC 时间
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)  # 最近更新 UTC 时间
+
+
+class AgentTrace(Base):
+    """M5 可观测性主表（agent_traces）：记录单轮 Agent 执行的总耗时、步数、工具成功率、Token 与估算费用。"""
+
+    __tablename__ = "agent_traces"  # 数据库物理表名
+    __table_args__ = (  # 复合索引 + MySQL 8.0 表选项
+        Index("idx_agent_traces_session_created", "session_id", "created_at"),  # 按会话倒序查 Trace
+        MYSQL_TABLE_OPTS,  # MySQL 专属引擎与字符集配置
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # 全局唯一 trace_id
+    session_id: Mapped[str] = mapped_column(String(64), nullable=False)  # 所属对话会话 ID
+    turn_id: Mapped[str] = mapped_column(String(64), nullable=False)  # 所属对话轮次 ID
+    execution_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="single")  # 执行模式：single / multi_agent
+    model_name: Mapped[str] = mapped_column(String(100), nullable=False, default="")  # 使用的模型名
+    user_query: Mapped[str] = mapped_column(String(500), nullable=False, default="")  # 用户提问摘要
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="running")  # running / completed / interrupted / error
+    total_steps: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 推理总步数
+    total_tool_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 工具调用总次数
+    failed_tool_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 工具失败次数
+    prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 总输入 Token
+    completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 总输出 Token
+    total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 总计 Token
+    estimated_cost_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 估算费用（美元）
+    duration_ms: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 总耗时（毫秒）
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)  # Trace 启动 UTC 时间
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # Trace 结束 UTC 时间
+
+    # 关联下属有序子 Span 列表
+    spans: Mapped[list["TraceSpan"]] = relationship(
+        "TraceSpan",
+        back_populates="trace",
+        order_by="TraceSpan.seq",
+        cascade="all, delete-orphan",
+    )
+
+
+class TraceSpan(Base):
+    """M5 子步骤 Span 明细表（trace_spans）：记录每次 LLM 推理、工具调用、上下文压缩或审批挂起的耗时与快照。"""
+
+    __tablename__ = "trace_spans"  # 数据库物理表名
+    __table_args__ = (  # 联合索引 + MySQL 8.0 表选项
+        Index("idx_trace_spans_trace_seq", "trace_id", "seq"),  # 按 trace_id 与顺序号查询
+        MYSQL_TABLE_OPTS,  # MySQL 专属引擎与字符集配置
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)  # 自增主键
+    trace_id: Mapped[str] = mapped_column(  # 所属 Trace 外键
+        String(64),
+        ForeignKey("agent_traces.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)  # Trace 内递增序号
+    step: Mapped[int] = mapped_column(Integer, nullable=False, default=1)  # 所属推理步号
+    span_type: Mapped[str] = mapped_column(String(32), nullable=False)  # 类型：llm / tool / compaction / approval
+    name: Mapped[str] = mapped_column(String(120), nullable=False)  # 名称（模型名或工具名）
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="ok")  # ok / error / interrupted
+    start_offset_ms: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 相对 Trace 起点的偏移毫秒（供瀑布流绘制）
+    duration_ms: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)  # 当前 Span 耗时（毫秒）
+    prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 本 Span 输入 Token
+    completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 本 Span 输出 Token
+    total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 本 Span 总 Token
+    input_preview: Mapped[str | None] = mapped_column(LONG_TEXT, nullable=True)  # 入参摘要快照
+    output_preview: Mapped[str | None] = mapped_column(LONG_TEXT, nullable=True)  # 输出摘要快照
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)  # 记录 UTC 时间
+
+    # 反向关联主 Trace
+    trace: Mapped[AgentTrace] = relationship("AgentTrace", back_populates="spans")
