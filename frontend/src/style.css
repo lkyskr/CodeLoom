@@ -7,6 +7,10 @@
   --text-muted: #8b949e;
   --accent: #3b82f6;
   --accent-hover: #2563eb;
+  --link: #7dd3fc; /* 深色背景高对比度亮天蓝链接色（对比度 > 10:1） */
+  --link-hover: #bae6fd; /* 链接悬停更亮冰蓝色 */
+  --link-bg: rgba(56, 189, 248, 0.14); /* 链接/代码引用柔和半透明底色 */
+  --link-bg-hover: rgba(56, 189, 248, 0.24); /* 链接悬停加深底色 */
   --ok: #22c55e;
   --warn: #f59e0b;
   --err: #ef4444;
@@ -29,6 +33,18 @@ body,
   line-height: 1.6;
 }
 
+/* 全局链接默认配色：覆盖浏览器自带的深蓝/深紫，适配深色主题背景 */
+a,
+a:visited {
+  color: var(--link); /* 统一使用高对比度亮天蓝色 */
+  text-decoration: none; /* 去除生硬默认下划线 */
+}
+
+a:hover {
+  color: var(--link-hover); /* 悬停提亮文字 */
+  text-decoration: underline; /* 悬停显示下划线提示可点击 */
+}
+
 .app-shell {
   display: grid;
   grid-template-columns: 300px 1fr;
@@ -38,13 +54,13 @@ body,
 
 /* Sidebar */
 .sidebar {
-  background: var(--surface);
-  border-right: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  padding: 16px;
-  gap: 16px;
-  overflow-y: auto;
+  background: var(--surface); /* 侧边栏深色卡片背景 */
+  border-right: 1px solid var(--border); /* 右侧分隔细线 */
+  display: flex; /* 纵向弹性布局 */
+  flex-direction: column; /* 垂直排列品牌区、新建按钮与会话列表 */
+  padding: 16px; /* 四周内边距 */
+  gap: 16px; /* 各区域间距 */
+  overflow: hidden; /* 锁定外层容器，仅让内部历史会话列表独立滚动 */
 }
 
 .brand-title {
@@ -96,8 +112,8 @@ body,
 
 /* 历史会话列表区块 */
 .history-section {
-  max-height: 240px; /* 限制最大高度，内部独立滚动不挤压下方配置 */
-  min-height: 60px; /* 保证基本可视空间 */
+  flex: 1; /* 自动占满侧边栏剩余垂直高度 */
+  min-height: 0; /* 允许弹性子项收缩并启用内部纵向滚动条 */
 }
 
 .history-empty {
@@ -110,6 +126,8 @@ body,
 }
 
 .session-list {
+  flex: 1; /* 撑满历史对话区块剩余高度 */
+  min-height: 0; /* 配合纵向滚动防止溢出侧边栏底部 */
   list-style: none; /* 去除圆点 */
   margin: 0; /* 去除默认外边距 */
   padding: 0; /* 去除默认内边距 */
@@ -221,168 +239,18 @@ body,
   font-size: 12px; /* 字号 */
 }
 
-.section-toggle {
-  border: none; /* 折叠标题无边框 */
-  background: transparent; /* 透明背景 */
-  padding: 0; /* 紧凑布局 */
-  display: flex; /* 左右两端对齐 */
-  align-items: center; /* 垂直居中 */
-  justify-content: space-between; /* 标题与箭头分居两侧 */
-  cursor: pointer; /* 手型指针 */
-}
-
-.section-toggle-arrow {
-  color: var(--text-muted); /* 折叠箭头灰 */
-  font-size: 12px; /* 箭头字号 */
-}
-
 .sidebar-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: flex; /* 纵向排列标题与列表内容 */
+  flex-direction: column; /* 垂直方向 */
+  gap: 8px; /* 标题与内容间距 */
 }
 
 .section-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.status-card {
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
-}
-
-.status-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-}
-
-.status-kv {
-  display: flex;
-  justify-content: space-between;
-  color: var(--text-muted);
-}
-
-.status-kv code {
-  font-family: var(--mono);
-  color: var(--text);
-}
-
-.dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-
-.dot-ok {
-  background: var(--ok);
-}
-
-.dot-warn {
-  background: var(--warn);
-}
-
-.repo-input {
-  width: 100%;
-  padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--mono);
-  font-size: 12px;
-}
-
-.repo-input:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.tool-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.tool-list-item {
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 6px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.tool-list-item code {
-  font-family: var(--mono);
-  font-size: 12px;
-  color: #7dd3fc;
-}
-
-.tool-list-desc {
-  font-size: 11px;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.prompt-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.prompt-chip {
-  text-align: left;
-  padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text);
-  font-size: 12px;
-  cursor: pointer;
-  transition: border-color 0.15s, background 0.15s;
-}
-
-.prompt-chip:hover:not(:disabled) {
-  border-color: var(--accent);
-  background: #232b37;
-}
-
-.prompt-chip:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.sidebar-footer {
-  margin-top: auto;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.session-id {
-  font-size: 12px;
-  color: var(--text-muted);
+  font-size: 12px; /* 小号分区标题字号 */
+  font-weight: 600; /* 半粗体 */
+  color: var(--text-muted); /* 柔和灰 */
+  text-transform: uppercase; /* 英文大写样式 */
+  letter-spacing: 0.04em; /* 轻微字间距 */
 }
 
 /* Main panel */
@@ -871,41 +739,113 @@ body,
   overflow-y: auto;
 }
 
-/* Markdown */
+/* Markdown 正文与深色主题适配样式 */
 .markdown-body {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 12px 16px;
+  background: var(--surface); /* 卡片深灰背景 */
+  border: 1px solid var(--border); /* 细边框 */
+  border-radius: 10px; /* 圆角 */
+  padding: 12px 16px; /* 内边距 */
+  color: var(--text); /* 高对比度主文字色 */
 }
 
 .markdown-body :first-child {
-  margin-top: 0;
+  margin-top: 0; /* 消除首元素多余顶边距 */
 }
 
 .markdown-body :last-child {
-  margin-bottom: 0;
+  margin-bottom: 0; /* 消除末元素多余底边距 */
+}
+
+/* Markdown 链接与文件行号引用（如 ROADMAP.md:35-83）：深色背景高对比胶囊高亮 */
+.markdown-body a,
+.markdown-body a:visited {
+  color: var(--link); /* 亮天蓝文字，确保在 #161b22 背景下清晰锐利 */
+  background: var(--link-bg); /* 柔和半透明蓝底，视觉上与普通文字清晰区分 */
+  padding: 1px 6px; /* 紧凑内边距 */
+  border-radius: 4px; /* 圆角 */
+  border-bottom: 1px solid rgba(125, 211, 252, 0.4); /* 细腻底边线暗示链接属性 */
+  text-decoration: none; /* 改用柔和底边线替代默认粗下划线 */
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease; /* 悬停平滑反馈 */
+}
+
+.markdown-body a:hover {
+  color: var(--link-hover); /* 悬停提亮为冰蓝色 */
+  background: var(--link-bg-hover); /* 悬停加深半透明底色 */
+  border-bottom-color: var(--link-hover); /* 底边线同步提亮 */
+  text-decoration: none; /* 保持胶囊底边风格一致 */
+}
+
+.markdown-body a code {
+  color: inherit; /* 链接内嵌行内代码继承亮蓝色，避免发暗 */
+  background: transparent; /* 避免双层底色叠加发脏 */
+  padding: 0; /* 去除重复内边距 */
+  border: none; /* 去除内层边框 */
 }
 
 .markdown-body pre {
-  background: #0d1016;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 10px 12px;
-  overflow-x: auto;
+  background: #0d1016; /* 更深的代码块底色 */
+  border: 1px solid var(--border); /* 代码块边框 */
+  border-radius: 6px; /* 圆角 */
+  padding: 10px 12px; /* 内边距 */
+  overflow-x: auto; /* 横向溢出滚动 */
 }
 
 .markdown-body code {
-  font-family: var(--mono);
-  font-size: 12.5px;
-  background: rgba(255, 255, 255, 0.06);
-  padding: 1px 5px;
-  border-radius: 4px;
+  font-family: var(--mono); /* 等宽代码字体 */
+  font-size: 12.5px; /* 代码字号 */
+  color: #e2e8f0; /* 清晰浅灰白，保证深色背景下高可读性 */
+  background: rgba(148, 163, 184, 0.14); /* 柔和半透明灰蓝底 */
+  border: 1px solid rgba(148, 163, 184, 0.18); /* 极细边框增强行内代码边界感 */
+  padding: 1px 5px; /* 内边距 */
+  border-radius: 4px; /* 圆角 */
 }
 
 .markdown-body pre code {
-  background: transparent;
-  padding: 0;
+  color: var(--text); /* 多行代码块文字色 */
+  background: transparent; /* 去除行内代码背景 */
+  border: none; /* 去除行内代码边框 */
+  padding: 0; /* 去除多余内边距 */
+}
+
+.markdown-body mark {
+  background: rgba(250, 204, 21, 0.22); /* 深色主题适配的柔和琥珀高亮底 */
+  color: #fef08a; /* 亮黄文字，告别默认刺眼纯黄底黑字 */
+  padding: 1px 4px; /* 内边距 */
+  border-radius: 3px; /* 圆角 */
+}
+
+.markdown-body blockquote {
+  margin: 10px 0; /* 引用块上下间距 */
+  padding: 6px 12px; /* 内边距 */
+  border-left: 3px solid var(--accent); /* 左侧主题蓝竖条 */
+  background: rgba(255, 255, 255, 0.03); /* 极淡提亮底色 */
+  color: #cbd5e1; /* 柔和清晰引用文字色 */
+  border-radius: 0 6px 6px 0; /* 右侧圆角 */
+}
+
+.markdown-body table {
+  width: 100%; /* 撑满表格宽度 */
+  border-collapse: collapse; /* 合并边框 */
+  margin: 10px 0; /* 上下间距 */
+  font-size: 13px; /* 表格字号 */
+}
+
+.markdown-body th,
+.markdown-body td {
+  border: 1px solid var(--border); /* 深色主题柔和边框 */
+  padding: 6px 10px; /* 单元格内边距 */
+  text-align: left; /* 左对齐 */
+}
+
+.markdown-body th {
+  background: var(--surface-2); /* 表头深灰蓝底 */
+  color: var(--text); /* 表头高亮文字 */
+}
+
+.markdown-body hr {
+  border: none; /* 清除默认立体线 */
+  border-top: 1px solid var(--border); /* 统一细分割线 */
+  margin: 14px 0; /* 上下留白 */
 }
 
 .error-banner {

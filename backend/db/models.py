@@ -6,9 +6,20 @@ from datetime import datetime, timezone  # 导入 UTC 时间工具，保证跨�
 from typing import Any  # 导入通用类型注解
 
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text  # 导入跨库标准列类型
+from sqlalchemy.dialects.mysql import MEDIUMTEXT  # 导入 MySQL 16MB 大文本类型（避免 5.7/8.0 默认 TEXT 64KB 溢出）
 from sqlalchemy.orm import Mapped, mapped_column, relationship  # 导入 SQLAlchemy 2.0 强类型列映射工具
 
 from backend.db.database import Base  # 导入 ORM 声明基类
+
+# 跨库大文本类型：MySQL 8.0 下自动编译为 MEDIUMTEXT（16MB，防默认 TEXT 64KB 溢出），PostgreSQL/SQLite 下保持无限长 TEXT
+LONG_TEXT = Text().with_variant(MEDIUMTEXT(), "mysql")
+
+# MySQL 8.0 专用表级选项：强制 InnoDB + utf8mb4_0900_ai_ci（PG/SQLite 自动忽略）
+MYSQL_TABLE_OPTS = {
+    "mysql_engine": "InnoDB",  # 强制使用支持事务与外键的 InnoDB 存储引擎
+    "mysql_charset": "utf8mb4",  # 支持四字节 UTF-8 与 Emoji
+    "mysql_collate": "utf8mb4_0900_ai_ci",  # MySQL 8.0 原生默认 Unicode 9.0 排序规则
+}
 
 
 def utc_now() -> datetime:
@@ -20,8 +31,9 @@ class ChatSession(Base):
     """对话会话主表（chat_sessions）：存储侧边栏会话元数据、仓库绑定与软删除状态。"""
 
     __tablename__ = "chat_sessions"  # 数据库物理表名
-    __table_args__ = (  # 复合索引：高频加速按活跃状态 + 最近更新时间倒序分页查询
+    __table_args__ = (  # 复合索引 + MySQL 8.0 InnoDB/utf8mb4 表选项
         Index("idx_chat_sessions_status_updated", "status", "updated_at"),  # 侧边栏列表索引
+        MYSQL_TABLE_OPTS,  # MySQL 专属引擎与字符集配置（PG/SQLite 自动忽略）
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)  # 会话唯一主键（UUID）
@@ -47,9 +59,10 @@ class ChatMessage(Base):
     """消息与工具调用轨迹表（chat_messages）：同时支撑大模型上下文恢复与前端三层折叠面板回放。"""
 
     __tablename__ = "chat_messages"  # 数据库物理表名
-    __table_args__ = (  # 联合索引：加速单会话有序加载与按轮次聚合
+    __table_args__ = (  # 联合索引 + MySQL 8.0 InnoDB/utf8mb4 表选项
         Index("idx_chat_messages_session_seq", "session_id", "seq", unique=True),  # 保证同会话内 seq 唯一且有序
         Index("idx_chat_messages_session_turn", "session_id", "turn_id"),  # 按轮次查询索引（预留给 M3 审批与 M5 Trace）
+        MYSQL_TABLE_OPTS,  # MySQL 专属引擎与字符集配置（PG/SQLite 自动忽略）
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)  # 自增主键 ID
@@ -61,8 +74,8 @@ class ChatMessage(Base):
     seq: Mapped[int] = mapped_column(Integer, nullable=False)  # 会话内严格递增消息序号（从 1 开始）
     turn_id: Mapped[str] = mapped_column(String(64), nullable=False)  # 所属对话轮次 ID（关联一次提问及其完整推理链）
     role: Mapped[str] = mapped_column(String(20), nullable=False)  # 消息角色：user / assistant / tool
-    content: Mapped[str | None] = mapped_column(Text, nullable=True)  # 消息正文文本（提问、回复或工具输出）
-    reasoning_content: Mapped[str | None] = mapped_column(Text, nullable=True)  # 深度思考模型（如 DeepSeek-R1）思维链内容
+    content: Mapped[str | None] = mapped_column(LONG_TEXT, nullable=True)  # 消息正文（MySQL 为 MEDIUMTEXT 防 64KB 溢出）
+    reasoning_content: Mapped[str | None] = mapped_column(LONG_TEXT, nullable=True)  # 深度思考思维链（MySQL 为 MEDIUMTEXT）
     tool_calls_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)  # assistant 发起的 tool_calls 完整数组
     tool_call_id: Mapped[str | None] = mapped_column(String(128), nullable=True)  # role=tool 时对应的 tool_call_id
     tool_name: Mapped[str | None] = mapped_column(String(100), nullable=True)  # role=tool 时的工具名称

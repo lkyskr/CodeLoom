@@ -138,18 +138,20 @@ CodeLoom/
 **核心知识点**：
 - Unified Diff 生成与安全文件编辑
 - 受控命令执行（超时、工作目录限制、黑名单/白名单防越权）
+- 动态步骤规划工具（`update_plan` / Agentic Checklist）：并行 Tool Calling 实时维护步骤状态（`pending` / `in_progress` / `waiting_approval` / `done` / `failed`）与后端防卡死兜底收尾
 - Human-in-the-Loop（HITL）：中断挂起（Interrupt）→ 持久化状态 → 人工批准/拒绝 → 恢复执行（Resume）
 - Reflection（读取测试报错堆栈自我修正代码）
 
 **任务清单**：
+- [ ] 实现 `update_plan` 动态规划工具与 SSE `plan_update` 事件协议：支持复杂任务先拆解步骤再逐步推进；前端提供「规划模式」开关并在 Agent Loop 结束时由后端兜底闭合残留的 `in_progress` 状态
 - [ ] 实现 `edit_file`（支持精确文本块替换、修改前生成 Unified Diff 预览）与 `git_diff`
 - [ ] 实现 `run_shell`（强制限定在目标仓库目录内执行、设置超时、截断超长输出、拦截高危命令）
 - [ ] 在 `ToolRegistry` 中引入 `requires_approval: bool` 标记机制
-- [ ] 在 `memory/store.py`（SQLite）中持久化会话状态与待审批记录；实现挂起/恢复逻辑与 `POST /api/approvals/{approval_id}` 接口
-- [ ] Web 端新增审批交互面板：高亮展示待修改文件的 Diff 或待执行命令，支持「批准」「拒绝（附理由给 Agent）」
+- [ ] 在 `memory/store.py`（SQLite/SQLAlchemy）中持久化会话状态、步骤计划与待审批记录；实现挂起/恢复逻辑与 `POST /api/approvals/{approval_id}` 接口
+- [ ] Web 端新增常驻「步骤进度卡片」（每步独立 Loading 动效，触发 HITL 时切换为等待审批状态）与审批交互面板：高亮展示待修改文件的 Diff 或待执行命令，支持「批准」「拒绝（附理由给 Agent）」
 
 **验收标准**：
-- 在测试仓库中人为制造 1 个导致 `pytest` 失败的 Bug，Agent 能自主定位问题 → 弹出 Diff 等待审批 → 人工批准后写入 → 申请运行 `pytest` → 若仍失败则读报错继续修正，直至测试全绿。
+- 在测试仓库中人为制造 1 个导致 `pytest` 失败的 Bug，Agent 能先输出清晰步骤清单并逐步 Loading 推进：自主定位问题 → 弹出 Diff 等待审批（当前步显示等待审批） → 人工批准后写入 → 申请运行 `pytest` → 若仍失败则读报错继续修正，直至测试全绿且全部步骤自动勾选完成。
 
 ---
 
@@ -166,7 +168,7 @@ CodeLoom/
 **任务清单**：
 - [ ] 实现 `agent/context.py`：统计当前消息列表 Token，超过阈值时将早期多轮工具调用压缩为结构化摘要
 - [ ] 实现 `memory/long_term.py`：任务结束后提炼项目级记忆（如“测试命令约定”“常见踩坑点”）存入 SQLite/Qdrant，新会话自动召回注入
-- [ ] 实现 `agent/multi_agent.py`：拆分 `Planner`（只读分析并产出修改计划）→ `Coder`（按计划编码与跑测）→ `Reviewer`（基于 `git diff` 审查边界条件与回归风险）
+- [ ] 实现 `agent/multi_agent.py`：拆分 `Planner`（只读分析并产出修改计划）→ `Coder`（按计划编码与跑测）→ `Reviewer`（基于 `git diff` 审查边界条件与回归风险），并直接复用 M3 的 `plan_update` SSE 协议与前端步骤 Loading 进度卡片
 - [ ] 实现 `tools/mcp_client.py`：接入至少 1 个外部 MCP Server（如 GitHub MCP 或 SQLite/Filesystem MCP），将其工具动态挂载到 `ToolRegistry`
 
 **验收标准**：
@@ -201,3 +203,4 @@ CodeLoom/
 3. **代码检索坚持“双引擎”**：向量 RAG 负责语义/概念召回，`grep_search` 负责精确符号与堆栈定位，两者均作为独立工具交由 Agent 组合使用。
 4. **安全第一**：所有写文件与命令执行工具必须校验路径在目标仓库内（防止路径穿越），且高危操作默认开启 HITL 审批。
 5. **渐进式演进**：严格按 `M1 → M5` 顺序推进，每个里程碑先跑通端到端验收标准，再进入下一阶段，避免前期过度设计。
+6. **里程碑分支管理策略（阶梯留存、后含前）**：每个里程碑对应独立分支 `milestone/m1` ~ `milestone/m5`（并可配只读标签 `v0.1-m1` ~ `v0.5-m5`）。开启新里程碑时基于上一个已验收里程碑切出分支（天然包含前置阶段代码）；验收完成后合入 `master` 并永久保留该里程碑分支不删除，方便随时切换复习或通过 `git diff milestone/m1..milestone/m2` 对比演进细节。

@@ -18,18 +18,18 @@ from backend.tools import build_default_registry  # 导入默认只读代码工�
 def create_app(*, database_url: str | None = None) -> FastAPI:
     """应用工厂函数：创建并装配 FastAPI 实例（支持测试时注入独立 database_url）。"""
     effective_db_url = database_url or settings.database_url  # 优先使用测试注入库，否则使用 .env 配置
-    db_manager = DatabaseManager(  # 初始化 SQLAlchemy 2.0 数据库管理器与连接池
+    db_manager = DatabaseManager(  # 初始化 SQLAlchemy 2.0 数据库管理器与连接池（惰性建连，不在 import 期连库）
         database_url=effective_db_url,  # 连接字符串（MySQL / PostgreSQL / SQLite）
         pool_size=settings.db_pool_size,  # 常驻连接数
         max_overflow=settings.db_max_overflow,  # 溢出上限
         pool_recycle=settings.db_pool_recycle,  # 连接防断连回收秒数
         echo=settings.db_echo,  # SQL 调试日志开关
     )
-    db_manager.init_tables()  # 幂等初始化 chat_sessions 与 chat_messages 表结构
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        """应用生命周期钩子：退出时优雅释放数据库连接池。"""
+        """应用生命周期钩子：启动时幂等建表，退出时优雅释放数据库连接池。"""
+        db_manager.init_tables()  # 服务真正启动时再连接数据库并幂等初始化表结构
         yield  # 应用正常运行期
         db_manager.dispose()  # 停服时安全归并并释放所有数据库连接
 
@@ -40,15 +40,18 @@ def create_app(*, database_url: str | None = None) -> FastAPI:
         lifespan=lifespan,  # 挂载生命周期钩子
     )
 
-    # 注册 CORS 中间件，允许本地 Vue 3 + Vite 开发与预览端口跨域访问
+    # 注册 CORS 中间件，允许本地与局域网任意开发端口（如 5173 / 5555）跨域访问
     app.add_middleware(
         CORSMiddleware,  # 中间件类
-        allow_origins=[  # 允许的前端源地址白名单
+        allow_origins=[  # 显式保留常用本地开发源白名单
             "http://localhost:5173",  # Vite 默认本地地址
             "http://127.0.0.1:5173",  # Vite IPv4 地址
+            "http://localhost:5555",  # 自定义本地端口地址
+            "http://127.0.0.1:5555",  # 自定义 IPv4 端口地址
             "http://localhost:4173",  # Vite preview 默认地址
             "http://127.0.0.1:4173",  # Vite preview IPv4 地址
         ],
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$",  # 放行局域网调试源
         allow_credentials=True,  # 允许携带凭证
         allow_methods=["*"],  # 允许全部 HTTP 方法
         allow_headers=["*"],  # 允许全部请求头

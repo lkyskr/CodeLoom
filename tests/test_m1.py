@@ -257,42 +257,41 @@ def test_fastapi_sse_endpoint_integration(tmp_path: Path) -> None:
         ]
     )
 
-    client = TestClient(app)  # 创建测试客户端
+    with TestClient(app) as client:  # 使用上下文管理器触发 FastAPI lifespan 自动建表与释放
+        # 1. 验证健康检查与配置查询接口（含当前数据库方言）
+        health_data = client.get("/api/health").json()  # 请求健康检查
+        assert health_data["status"] == "ok"  # 健康检查通过
+        assert health_data["db_dialect"] == "sqlite"  # 确认当前内存测试方言
+        cfg_data = client.get("/api/config").json()  # 请求配置接口
+        assert len(cfg_data["tools"]) == 4  # 确认返回 4 个已注册工具
+        assert cfg_data["db_dialect"] == "sqlite"  # 确认配置接口返回方言
 
-    # 1. 验证健康检查与配置查询接口（含当前数据库方言）
-    health_data = client.get("/api/health").json()  # 请求健康检查
-    assert health_data["status"] == "ok"  # 健康检查通过
-    assert health_data["db_dialect"] == "sqlite"  # 确认当前内存测试方言
-    cfg_data = client.get("/api/config").json()  # 请求配置接口
-    assert len(cfg_data["tools"]) == 4  # 确认返回 4 个已注册工具
-    assert cfg_data["db_dialect"] == "sqlite"  # 确认配置接口返回方言
+        # 2. 验证 SSE 流式接口输出标准 event/data 帧
+        resp = client.post(
+            "/api/chat/stream",
+            json={
+                "session_id": "test-session-1",
+                "message": "列出目录结构",
+                "repo_path": str(repo),
+            },
+        )
+        assert resp.status_code == 200  # HTTP 200 响应
+        assert "text/event-stream" in resp.headers["content-type"]  # 确认 SSE 响应头
 
-    # 2. 验证 SSE 流式接口输出标准 event/data 帧
-    resp = client.post(
-        "/api/chat/stream",
-        json={
-            "session_id": "test-session-1",
-            "message": "列出目录结构",
-            "repo_path": str(repo),
-        },
-    )
-    assert resp.status_code == 200  # HTTP 200 响应
-    assert "text/event-stream" in resp.headers["content-type"]  # 确认 SSE 响应头
+        # 解析原始 SSE 响应文本为 (event, data) 列表
+        parsed_events: list[tuple[str, dict]] = []  # 收集解析结果
+        for block in resp.text.strip().split("\n\n"):  # 按双换行切分每个 SSE 帧
+            lines = block.splitlines()  # 拆分单帧内各行
+            ev_name = lines[0].replace("event:", "").strip()  # 提取事件名
+            ev_data = json.loads(lines[1].replace("data:", "").strip())  # 反序列化载荷
+            parsed_events.append((ev_name, ev_data))  # 记录事件对
 
-    # 解析原始 SSE 响应文本为 (event, data) 列表
-    parsed_events: list[tuple[str, dict]] = []  # 收集解析结果
-    for block in resp.text.strip().split("\n\n"):  # 按双换行切分每个 SSE 帧
-        lines = block.splitlines()  # 拆分单帧内各行
-        ev_name = lines[0].replace("event:", "").strip()  # 提取事件名
-        ev_data = json.loads(lines[1].replace("data:", "").strip())  # 反序列化载荷
-        parsed_events.append((ev_name, ev_data))  # 记录事件对
+        names = [name for name, _ in parsed_events]  # 提取事件名序列
+        assert "tool_start" in names and "tool_end" in names and "delta" in names and names[-1] == "done"
 
-    names = [name for name, _ in parsed_events]  # 提取事件名序列
-    assert "tool_start" in names and "tool_end" in names and "delta" in names and names[-1] == "done"
-
-    # 3. 验证会话软删除接口
-    clear_resp = client.delete("/api/sessions/test-session-1").json()  # 删除刚才的会话
-    assert clear_resp == {"session_id": "test-session-1", "cleared": True}  # 确认软删除成功
+        # 3. 验证会话软删除接口
+        clear_resp = client.delete("/api/sessions/test-session-1").json()  # 删除刚才的会话
+        assert clear_resp == {"session_id": "test-session-1", "cleared": True}  # 确认软删除成功
 
 
 def test_enterprise_session_persistence_and_dual_view_restore(tmp_path: Path) -> None:
@@ -319,56 +318,54 @@ def test_enterprise_session_persistence_and_dual_view_restore(tmp_path: Path) ->
             ],
         ]
     )
-    client_v1 = TestClient(app_v1)  # 测试客户端 1
-    r1 = client_v1.post(
-        "/api/chat/stream",
-        json={"session_id": "sess-persist-1", "message": "帮我看看核心函数是什么？", "repo_path": str(repo)},
-    )
-    assert r1.status_code == 200  # 首次对话成功
-    app_v1.state.db_manager.dispose()  # 模拟后端服务重启关闭连接池
+    with TestClient(app_v1) as client_v1:  # 启动实例 1 生命周期并自动建表
+        r1 = client_v1.post(
+            "/api/chat/stream",
+            json={"session_id": "sess-persist-1", "message": "帮我看看核心函数是什么？", "repo_path": str(repo)},
+        )
+        assert r1.status_code == 200  # 首次对话成功
 
     # === 阶段 2：模拟服务重启，用全新 FastAPI 实例验证历史列表、UI 还原与续聊上下文 ===
     app_v2 = create_app(database_url=db_url)  # 启动第 2 个全新实例（内存中无任何缓存）
     fake_v2 = _FakeOpenAIClient(scripted_turns=[[_make_text_chunk("上一轮查到的函数名是 `greet`。")]])
     app_v2.state.llm_client = fake_v2  # 注入续聊 Mock
-    client_v2 = TestClient(app_v2)  # 测试客户端 2
 
-    # 2.1 验证历史会话列表与自动标题
-    list_res = client_v2.get("/api/sessions").json()  # 查询会话列表
-    assert list_res["total"] == 1  # 共 1 条活跃会话
-    assert list_res["items"][0]["id"] == "sess-persist-1"  # 会话 ID 匹配
-    assert list_res["items"][0]["title"] == "帮我看看核心函数是什么？"  # 自动提炼标题正确
-    assert list_res["items"][0]["total_tokens"] == 88  # 累计 Token 落库正确
+    with TestClient(app_v2) as client_v2:  # 启动实例 2 生命周期
+        # 2.1 验证历史会话列表与自动标题
+        list_res = client_v2.get("/api/sessions").json()  # 查询会话列表
+        assert list_res["total"] == 1  # 共 1 条活跃会话
+        assert list_res["items"][0]["id"] == "sess-persist-1"  # 会话 ID 匹配
+        assert list_res["items"][0]["title"] == "帮我看看核心函数是什么？"  # 自动提炼标题正确
+        assert list_res["items"][0]["total_tokens"] == 88  # 累计 Token 落库正确
 
-    # 2.2 验证 UI 视图还原（包含思维链、工具参数/Observation/耗时与最终正文）
-    detail = client_v2.get("/api/sessions/sess-persist-1/messages").json()  # 拉取详情
-    assert len(detail["messages"]) == 2  # 聚合为 1 条 user + 1 条 assistant 气泡
-    assistant_ui = detail["messages"][1]  # 取出助手气泡
-    assert assistant_ui["finalText"] == "核心函数是 `greet`。"  # 还原最终回答
-    types_in_process = [item["type"] for item in assistant_ui["processItems"]]  # 提取折叠项类型序列
-    assert types_in_process == ["reasoning", "tool"]  # 完整还原思维链与工具卡片
-    tool_ui = assistant_ui["processItems"][1]  # 取出工具明细
-    assert tool_ui["name"] == "read_file" and tool_ui["ok"] is True  # 工具名与状态正确
-    assert "def greet" in tool_ui["output"]  # 工具 Observation 完整还原
+        # 2.2 验证 UI 视图还原（包含思维链、工具参数/Observation/耗时与最终正文）
+        detail = client_v2.get("/api/sessions/sess-persist-1/messages").json()  # 拉取详情
+        assert len(detail["messages"]) == 2  # 聚合为 1 条 user + 1 条 assistant 气泡
+        assistant_ui = detail["messages"][1]  # 取出助手气泡
+        assert assistant_ui["finalText"] == "核心函数是 `greet`。"  # 还原最终回答
+        types_in_process = [item["type"] for item in assistant_ui["processItems"]]  # 提取折叠项类型序列
+        assert types_in_process == ["reasoning", "tool"]  # 完整还原思维链与工具卡片
+        tool_ui = assistant_ui["processItems"][1]  # 取出工具明细
+        assert tool_ui["name"] == "read_file" and tool_ui["ok"] is True  # 工具名与状态正确
+        assert "def greet" in tool_ui["output"]  # 工具 Observation 完整还原
 
-    # 2.3 验证续聊时后端自动从数据库重建完整多轮 LLM 上下文
-    r2 = client_v2.post(
-        "/api/chat/stream",
-        json={"session_id": "sess-persist-1", "message": "刚才查的函数叫什么？", "repo_path": str(repo)},
-    )
-    assert r2.status_code == 200  # 续聊成功
-    sent_roles = [m["role"] for m in fake_v2.completions.calls[0]["messages"]]  # 检查发给大模型的历史角色
-    assert sent_roles == ["system", "user", "assistant", "tool", "assistant", "user"]  # 跨重启上下文 100% 连续
+        # 2.3 验证续聊时后端自动从数据库重建完整多轮 LLM 上下文
+        r2 = client_v2.post(
+            "/api/chat/stream",
+            json={"session_id": "sess-persist-1", "message": "刚才查的函数叫什么？", "repo_path": str(repo)},
+        )
+        assert r2.status_code == 200  # 续聊成功
+        sent_roles = [m["role"] for m in fake_v2.completions.calls[0]["messages"]]  # 检查发给大模型的历史角色
+        assert sent_roles == ["system", "user", "assistant", "tool", "assistant", "user"]  # 跨重启上下文 100% 连续
 
-    # 2.4 验证重命名与企业级软删除（列表隐藏、详情 404、但底层表记录仍保留 deleted 状态供审计）
-    renamed = client_v2.patch("/api/sessions/sess-persist-1", json={"title": "源码函数调研"}).json()
-    assert renamed["title"] == "源码函数调研"  # 重命名生效
-    del_res = client_v2.delete("/api/sessions/sess-persist-1").json()  # 软删除
-    assert del_res["cleared"] is True  # 软删除返回成功
-    assert client_v2.get("/api/sessions").json()["total"] == 0  # 列表不再展示已删会话
-    assert client_v2.get("/api/sessions/sess-persist-1/messages").status_code == 404  # 详情返回 404
+        # 2.4 验证重命名与企业级软删除（列表隐藏、详情 404、但底层表记录仍保留 deleted 状态供审计）
+        renamed = client_v2.patch("/api/sessions/sess-persist-1", json={"title": "源码函数调研"}).json()
+        assert renamed["title"] == "源码函数调研"  # 重命名生效
+        del_res = client_v2.delete("/api/sessions/sess-persist-1").json()  # 软删除
+        assert del_res["cleared"] is True  # 软删除返回成功
+        assert client_v2.get("/api/sessions").json()["total"] == 0  # 列表不再展示已删会话
+        assert client_v2.get("/api/sessions/sess-persist-1/messages").status_code == 404  # 详情返回 404
 
-    with app_v2.state.db_manager.session_scope() as db:  # 直查底层数据库确认软删除审计记录尚在
-        raw_row = db.get(ChatSession, "sess-persist-1")  # 按主键读取原始行
-        assert raw_row is not None and raw_row.status == "deleted"  # 审计数据完整保留
-    app_v2.state.db_manager.dispose()  # 释放连接池
+        with app_v2.state.db_manager.session_scope() as db:  # 直查底层数据库确认软删除审计记录尚在
+            raw_row = db.get(ChatSession, "sess-persist-1")  # 按主键读取原始行
+            assert raw_row is not None and raw_row.status == "deleted"  # 审计数据完整保留

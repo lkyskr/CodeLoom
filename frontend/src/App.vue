@@ -165,6 +165,7 @@ function handleNewSession() {
   const nextId = makeSessionId() // 生成新 UUID
   sessionId.value = nextId // 切换当前会话 ID
   saveActiveSessionPointer(nextId) // 更新本地指针
+  repoPath.value = config.value?.default_repo_path || '' // 重置为后端默认目标代码仓库路径
   messages.value = [] // 清空消息展示区
   autoScrollEnabled.value = true // 重置默认自动滚动状态
 }
@@ -197,15 +198,6 @@ async function handleDeleteSession(targetId) {
   } catch (err) { // 展示异常
     configError.value = err.message
   }
-}
-
-/**
- * 点击侧边栏快捷提问按钮时自动填入并发送
- * @param {string} promptText 选中的快捷问题文本
- */
-function handlePickPrompt(promptText) {
-  inputText.value = promptText // 填充输入框
-  handleSend() // 立即触发发送
 }
 
 /**
@@ -386,17 +378,13 @@ onMounted(async () => {
   <!-- 整体左右两栏工作台布局 -->
   <div class="app-shell">
     <Sidebar
-      :config="config"
-      :repo-path="repoPath"
       :session-id="sessionId"
       :sessions="sessions"
       :is-streaming="isStreaming"
-      @update:repo-path="repoPath = $event"
       @new-session="handleNewSession"
       @select-session="handleSelectSession"
       @rename-session="handleRenameSession"
       @delete-session="handleDeleteSession"
-      @pick-prompt="handlePickPrompt"
     />
 
     <main class="main-panel">
