@@ -22,8 +22,10 @@ const props = defineProps({
 })
 
 const isOpen = ref(props.streaming) // 顶层折叠开关：运行中默认展开，完成后自动收起
-const actionsOpen = ref(true) // 二级动作分组折叠开关（如“浏览目录、读取文件 ⌄”），默认展开
+const actionsOpen = ref(false) // 二级动作明细默认收起，仅展示精简主干摘要，点击展开具体文件列表
+const showDetailed = ref(false) // 是否切换为完整详细模式（默认 false：隐藏 update_plan 噪声并折叠长思维链）
 const userToggled = ref(false) // 记录用户是否手动点过顶层折叠，避免自动收起打断用户阅读
+const expandedThoughtMap = reactive({}) // 记录单条深度思考摘要是否手动展开查看全文
 const expandedToolMap = reactive({}) // 记录每个单条工具项是否展开查看入参/输出详情
 
 // 当流式状态从进行中变为完成时，若用户未手动操作则自动折叠为清爽的单行摘要
@@ -42,6 +44,25 @@ watch(
 function toggleRoot() {
   userToggled.value = true // 标记用户主动操作过，后续不再自动改状态
   isOpen.value = !isOpen.value // 翻转展开状态
+}
+
+/**
+ * 切换单条深度思考文本的展开与收起
+ * @param {number} idx 思考条目索引
+ */
+function toggleThought(idx) {
+  expandedThoughtMap[idx] = !expandedThoughtMap[idx] // 翻转对应思考块展开状态
+}
+
+/**
+ * 从长段思维链文本中提取简短的单行核心预览（默认仅展示主要意图，避免大段独白刷屏）
+ * @param {string} text 原始思维链文本
+ * @returns {string} 精简后的单行摘要
+ */
+function summarizeThought(text) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim() // 压缩多余空白与换行为单行
+  if (!clean) return '' // 空文本返回空串
+  return clean.length > 72 ? `${clean.slice(0, 72)}...` : clean // 截取前 72 字作为主干预览
 }
 
 /**
@@ -219,15 +240,29 @@ const thoughtItems = computed(() =>
   props.processItems.filter((item) => item.type === 'reasoning' || item.type === 'thought'),
 )
 
-// 计算属性：分离出工具调用条目列表并附带语义展示信息
+// 计算属性：分离出工具调用条目列表（精简模式下自动隐藏由 PlanChecklist 展示的 update_plan 内部刷新调用）
 const toolEntries = computed(() =>
   props.processItems
     .filter((item) => item.type === 'tool') // 仅保留工具项
+    .filter((tool) => showDetailed.value || tool.name !== 'update_plan') // 默认隐藏 update_plan 避免与底部任务卡片重复
     .map((tool) => ({ // 合并原始工具对象与语义展示字段
       tool, // 原始工具对象
       meta: describeTool(tool), // 语义展示信息
     })),
 )
+
+// 计算属性：按动作类型汇总工具次数（如 `浏览目录(1) · 检索代码(2) · 读取文件(4)`），让主干过程一目了然
+const actionGroupSummary = computed(() => {
+  const countMap = new Map() // 按首次出现顺序统计各类动作执行次数
+  for (const entry of toolEntries.value) { // 遍历当前可见工具条目
+    const verb = entry.meta.verb // 读取中文动作动词
+    countMap.set(verb, (countMap.get(verb) || 0) + 1) // 累加次数
+  }
+  if (countMap.size === 0) return '' // 无工具调用时返回空串
+  return Array.from(countMap.entries()) // 格式化为 `动词(次数)` 紧凑主干摘要
+    .map(([verb, cnt]) => (cnt > 1 ? `${verb}(${cnt})` : verb))
+    .join(' · ')
+})
 
 // 计算属性：格式化耗时文案（不足 1 秒保留 1 位小数，>=1 秒取整秒更贴近截图风格）
 const durationLabel = computed(() => {
@@ -245,18 +280,6 @@ const headerLabel = computed(() => {
   return `已思考执行 ${durationLabel.value}` // 完成后固定为简洁用时摘要
 })
 
-// 计算属性：生成二级分组摘要文案（类似截图中的 `Explored file, edited file`）
-const actionGroupSummary = computed(() => {
-  const verbs = [] // 按出现顺序收集去重后的动作类型
-  for (const entry of toolEntries.value) { // 遍历所有工具条目
-    if (!verbs.includes(entry.meta.verb)) { // 未出现过则加入
-      verbs.push(entry.meta.verb)
-    }
-  }
-  if (verbs.length === 0) return '' // 无工具调用时返回空串
-  return verbs.join('、') // 用中文顿号连接（如“浏览目录、检索代码、读取文件”）
-})
-
 // 计算属性：判断当前消息是否有需要展示的过程信息
 const hasContent = computed(() =>
   props.streaming || thoughtItems.value.length > 0 || toolEntries.value.length > 0,
@@ -266,21 +289,39 @@ const hasContent = computed(() =>
 <template>
   <!-- 仅在存在思考、工具调用或进行中状态时渲染折叠区块 -->
   <div v-if="hasContent" class="thinking-process">
-    <!-- 顶层一行触发器：模仿 `Worked for 18s ⌄` 极简风格 -->
-    <button type="button" class="thinking-trigger" @click="toggleRoot">
-      <span v-if="streaming" class="thinking-pulse"></span>
-      <span class="thinking-title">{{ headerLabel }}</span>
-      <span class="thinking-chevron" :class="{ 'is-open': isOpen }">⌄</span>
-    </button>
+    <!-- 顶层一行触发器：模仿 `Worked for 18s ⌄` 极简风格，展开时附带精简/完整切换 -->
+    <div class="thinking-header-row">
+      <button type="button" class="thinking-trigger" @click="toggleRoot">
+        <span v-if="streaming" class="thinking-pulse"></span>
+        <span class="thinking-title">{{ headerLabel }}</span>
+        <span v-if="!isOpen && actionGroupSummary" class="thinking-inline-summary">· {{ actionGroupSummary }}</span>
+        <span class="thinking-chevron" :class="{ 'is-open': isOpen }">⌄</span>
+      </button>
+      <button
+        v-if="isOpen"
+        type="button"
+        class="thinking-mode-btn"
+        @click="showDetailed = !showDetailed; if (showDetailed) actionsOpen = true"
+      >
+        {{ showDetailed ? '精简视图' : '查看完整' }}
+      </button>
+    </div>
 
-    <!-- 展开后的层级过程面板 -->
+    <!-- 展开后的层级过程面板（默认仅展示精简主干，按需点开全文与工具明细） -->
     <div v-if="isOpen" class="thinking-body">
-      <!-- 1. 深度思考（reasoning_content）或工具前置思考文本 -->
+      <!-- 1. 深度思考或前置思考：默认折叠为单行摘要，点击或切换完整视图时展开全文 -->
       <div v-for="(item, idx) in thoughtItems" :key="`th_${idx}`" class="thought-snippet">
-        <div class="thought-snippet-label">
-          {{ item.type === 'reasoning' ? '深度思考' : `思考 · Step ${item.step || 1}` }}
-        </div>
-        <div class="thought-snippet-text">{{ item.content }}</div>
+        <button type="button" class="thought-snippet-toggle" @click="toggleThought(idx)">
+          <span class="thought-snippet-label">
+            {{ item.type === 'reasoning' ? '深度思考' : `思考 · Step ${item.step || 1}` }}
+          </span>
+          <span v-if="!showDetailed && !expandedThoughtMap[idx]" class="thought-snippet-preview">
+            {{ summarizeThought(item.content) }}
+          </span>
+          <span class="thought-snippet-len">{{ String(item.content || '').length }} 字</span>
+          <span class="thinking-chevron" :class="{ 'is-open': showDetailed || expandedThoughtMap[idx] }">⌄</span>
+        </button>
+        <div v-if="showDetailed || expandedThoughtMap[idx]" class="thought-snippet-text">{{ item.content }}</div>
       </div>
 
       <!-- 2. 二级工具动作分组（类似 `Explored file, edited file ⌄`） -->

@@ -118,13 +118,8 @@ function renderMarkdown(md) {
         <div class="user-bubble">{{ msg.text }}</div>
       </template>
 
-      <!-- 助手消息区域：常驻步骤进度卡片 + 可折叠思考/工具过程 + HITL 审批面板 + 最终 Markdown 回答 -->
+      <!-- 助手消息区域：上方为极简折叠思考过程，中间为最终回答/引用/审批，下方为常驻执行计划进度卡片 -->
       <template v-else>
-        <PlanChecklist
-          v-if="msg.planSteps && msg.planSteps.length > 0"
-          :steps="msg.planSteps"
-        />
-
         <ThinkingProcess
           :streaming="msg.streaming"
           :status-text="msg.statusText"
@@ -165,6 +160,12 @@ function renderMarkdown(md) {
         <div v-if="msg.error" class="error-banner">
           ⚠ {{ msg.error }}
         </div>
+
+        <!-- 将执行计划卡片置于回复内容最下方，避免内容变长时被顶出顶部视野 -->
+        <PlanChecklist
+          v-if="msg.planSteps && msg.planSteps.length > 0"
+          :steps="msg.planSteps"
+        />
 
         <div v-if="msg.meta" class="message-meta">
           <span>推理步数：{{ msg.meta.steps }}</span>
