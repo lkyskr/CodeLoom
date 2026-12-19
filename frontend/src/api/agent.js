@@ -398,3 +398,28 @@ export async function disconnectMcpServer(serverName) {
   if (!res.ok) throw new Error(`断开 MCP 服务失败 (${res.status})`)
   return res.json()
 }
+
+/**
+ * 查询 Trace 列表与全局聚合指标（平均步数、工具成功率、总 Token 与费用）
+ * @param {string} sessionId 可选按会话过滤（空串查全部）
+ * @param {number} limit 返回条数上限
+ * @returns {Promise<{overview: Object, items: Array}>} 观测概览与 Trace 数组
+ */
+export async function fetchTraces(sessionId = '', limit = 30) {
+  const params = new URLSearchParams({ limit: String(limit) }) // 构造查询参数
+  if (sessionId) params.set('session_id', sessionId) // 按需附加会话过滤
+  const res = await fetch(`/api/traces?${params.toString()}`) // 发起 GET 请求
+  if (!res.ok) throw new Error(`加载 Trace 列表失败 (${res.status})`)
+  return res.json() // 返回 JSON
+}
+
+/**
+ * 查询单条 Trace 的完整元信息与有序子 Span 瀑布流详情
+ * @param {string} traceId 目标 trace_id
+ * @returns {Promise<{trace: Object, spans: Array}>} Trace 与 Spans
+ */
+export async function fetchTraceDetail(traceId) {
+  const res = await fetch(`/api/traces/${encodeURIComponent(traceId)}`) // 发起详情查询
+  if (!res.ok) throw new Error(`加载 Trace 详情失败 (${res.status})`)
+  return res.json() // 返回详情 JSON
+}

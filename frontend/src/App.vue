@@ -14,6 +14,7 @@ import ChatMessage from './components/ChatMessage.vue' // 导入消息渲染组�
 import KnowledgeBasePanel from './components/KnowledgeBasePanel.vue' // 导入 M2 知识库管理抽屉面板
 import MemoryMcpDrawer from './components/MemoryMcpDrawer.vue' // 导入 M4 长期记忆与 MCP 动态工具抽屉面板
 import Sidebar from './components/Sidebar.vue' // 导入左侧边栏组件
+import TraceDrawer from './components/TraceDrawer.vue' // 导入 M5 全链路 Trace 瀑布流观测面板
 
 const ACTIVE_SESSION_STORAGE_KEY = 'codeloom_active_session_id' // 浏览器本地仅保存当前选中会话指针（真实数据在服务端数据库）
 
@@ -58,6 +59,7 @@ const repoPath = ref('') // 当前用户指定的目标代码仓库路径
 const ragStatus = ref(null) // M2 代码知识库索引状态（Qdrant 连通性、已索引文件数等）
 const kbOpen = ref(false) // 知识库管理抽屉面板的展开开关
 const m4DrawerOpen = ref(false) // M4 长期记忆与 MCP 管理抽屉开关
+const traceDrawerOpen = ref(false) // M5 全链路 Trace 观测面板开关
 const planningMode = ref(true) // M3 规划模式开关（默认开启：复杂任务先列步骤再逐步 Loading 执行）
 const executionMode = ref('single') // M4 执行模式：single（单 Agent）或 multi_agent（Planner->Coder->Reviewer）
 const sessionId = ref(readActiveSessionPointer() || makeSessionId()) // 当前活动会话 ID
@@ -487,6 +489,14 @@ onMounted(async () => {
           <button
             type="button"
             class="btn-kb"
+            title="打开全链路 Trace 耗时瀑布流、Token 分布与费用观测面板"
+            @click="traceDrawerOpen = true"
+          >
+            <span>Trace 观测</span>
+          </button>
+          <button
+            type="button"
+            class="btn-kb"
             title="打开项目长期记忆与外部 MCP 工具管理面板"
             @click="m4DrawerOpen = true"
           >
@@ -615,6 +625,13 @@ onMounted(async () => {
       :repo-path="repoPath"
       @close="m4DrawerOpen = false"
       @tools-changed="loadConfig()"
+    />
+
+    <!-- M5 全链路 Trace 耗时瀑布流与费用观测面板 -->
+    <TraceDrawer
+      :open="traceDrawerOpen"
+      :session-id="sessionId"
+      @close="traceDrawerOpen = false"
     />
   </div>
 </template>

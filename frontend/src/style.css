@@ -1700,3 +1700,156 @@ button {
   background: #60a5fa; /* 开启亮蓝 */
   box-shadow: 0 0 6px rgba(96, 165, 250, 0.8); /* 微发光 */
 }
+
+/* ==========================================
+ * M5 Trace 全链路瀑布流观测视图样式
+ * ========================================== */
+.trace-drawer {
+  width: min(640px, 95vw); /* 观测抽屉稍宽以便清晰展示瀑布流耗时条 */
+}
+
+.trace-list {
+  display: flex; /* 纵向堆叠 Trace 条目 */
+  flex-direction: column;
+  gap: 6px;
+  max-height: 200px; /* 列表区限高可滚动 */
+  overflow-y: auto;
+}
+
+.trace-row-btn {
+  width: 100%; /* 整行可点击 */
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.trace-row-btn:hover,
+.trace-row-btn.is-selected {
+  border-color: var(--accent); /* 选中高亮蓝框 */
+  background: rgba(59, 130, 246, 0.12);
+}
+
+.trace-query {
+  font-size: 12.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trace-meta {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.waterfall-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.waterfall-item {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.waterfall-row {
+  width: 100%;
+  display: grid; /* 5 列对齐：类型徽章、名称、瀑布轨道、耗时、Token */
+  grid-template-columns: 74px 120px 1fr 64px 52px;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+
+.waterfall-row:hover {
+  background: var(--surface-2);
+}
+
+.span-type-badge {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  text-align: center;
+}
+
+.span-type-badge.is-llm {
+  background: rgba(59, 130, 246, 0.2);
+  color: #60a5fa;
+}
+
+.span-type-badge.is-tool {
+  background: rgba(34, 197, 94, 0.18);
+  color: #4ade80;
+}
+
+.span-type-badge.is-compaction,
+.span-type-badge.is-approval {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+}
+
+.span-name {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.waterfall-track {
+  position: relative; /* 瀑布耗时条相对定位轨道 */
+  height: 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.waterfall-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+}
+
+.waterfall-bar.is-llm {
+  background: #3b82f6;
+}
+
+.waterfall-bar.is-tool {
+  background: #22c55e;
+}
+
+.waterfall-bar.is-compaction,
+.waterfall-bar.is-approval {
+  background: #f59e0b;
+}
+
+.waterfall-bar.is-err {
+  background: #ef4444;
+}
+
+.span-dur,
+.span-tok {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: right;
+}
