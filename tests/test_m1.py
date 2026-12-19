@@ -122,7 +122,7 @@ def test_registry_schema_validation_and_truncation(tmp_path: Path) -> None:
     registry = build_default_registry()  # 创建默认 M1 注册表
     schemas = registry.to_openai_tools()  # 导出 OpenAI tools Schema 列表
     names = {item["function"]["name"] for item in schemas}  # 提取所有已注册工具名集合
-    assert names == {"list_dir", "read_file", "grep_search", "git_log"}  # 校验 4 个工具齐全
+    assert {"list_dir", "read_file", "grep_search", "git_log"}.issubset(names)  # 校验 M1 4 个只读工具齐全
 
     ctx = ToolContext(repo_root=tmp_path, max_output_chars=500)  # 构造工具上下文
 

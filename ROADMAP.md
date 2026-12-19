@@ -143,12 +143,12 @@ CodeLoom/
 - Reflection（读取测试报错堆栈自我修正代码）
 
 **任务清单**：
-- [ ] 实现 `update_plan` 动态规划工具与 SSE `plan_update` 事件协议：支持复杂任务先拆解步骤再逐步推进；前端提供「规划模式」开关并在 Agent Loop 结束时由后端兜底闭合残留的 `in_progress` 状态
-- [ ] 实现 `edit_file`（支持精确文本块替换、修改前生成 Unified Diff 预览）与 `git_diff`
-- [ ] 实现 `run_shell`（强制限定在目标仓库目录内执行、设置超时、截断超长输出、拦截高危命令）
-- [ ] 在 `ToolRegistry` 中引入 `requires_approval: bool` 标记机制
-- [ ] 在 `memory/store.py`（SQLite/SQLAlchemy）中持久化会话状态、步骤计划与待审批记录；实现挂起/恢复逻辑与 `POST /api/approvals/{approval_id}` 接口
-- [ ] Web 端新增常驻「步骤进度卡片」（每步独立 Loading 动效，触发 HITL 时切换为等待审批状态）与审批交互面板：高亮展示待修改文件的 Diff 或待执行命令，支持「批准」「拒绝（附理由给 Agent）」
+- [x] 实现 `update_plan` 动态规划工具与 SSE `plan_update` 事件协议：支持复杂任务先拆解步骤再逐步推进；前端提供「规划模式」开关并在 Agent Loop 结束时由后端兜底闭合残留的 `in_progress` 状态
+- [x] 实现 `edit_file`（支持精确文本块替换、修改前生成 Unified Diff 预览）与 `git_diff`
+- [x] 实现 `run_shell`（强制限定在目标仓库目录内执行、设置超时、截断超长输出、拦截高危命令）
+- [x] 在 `ToolRegistry` 中引入 `requires_approval: bool` 标记机制
+- [x] 在 `memory/store.py`（SQLite/SQLAlchemy）中持久化会话状态、步骤计划与待审批记录；实现挂起/恢复逻辑与 `POST /api/approvals/{approval_id}` 接口
+- [x] Web 端新增常驻「步骤进度卡片」（每步独立 Loading 动效，触发 HITL 时切换为等待审批状态）与审批交互面板：高亮展示待修改文件的 Diff 或待执行命令，支持「批准」「拒绝（附理由给 Agent）」
 
 **验收标准**：
 - 在测试仓库中人为制造 1 个导致 `pytest` 失败的 Bug，Agent 能先输出清晰步骤清单并逐步 Loading 推进：自主定位问题 → 弹出 Diff 等待审批（当前步显示等待审批） → 人工批准后写入 → 申请运行 `pytest` → 若仍失败则读报错继续修正，直至测试全绿且全部步骤自动勾选完成。
