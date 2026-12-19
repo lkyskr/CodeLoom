@@ -1,4 +1,4 @@
-"""后端 HTTP 接口与 SSE 事件的数据模型定义模块。"""
+"""对话与系统配置接口的数据模型定义模块。"""
 
 from typing import Any, Literal  # 导入通用类型注解 Any 与字面量联合类型 Literal
 from pydantic import BaseModel, Field  # 导入 Pydantic 数据校验基类与字段描述工具
@@ -35,5 +35,5 @@ class ConfigResponse(BaseModel):
     tools: list[ToolInfo]  # 当前已挂载的全部工具元信息列表
 
 
-# 定义统一 SSE 事件类型集合（新增 reasoning 支持深度思考模型的思维链流式推送）
+# 定义统一 SSE 事件类型集合（包含 reasoning 支持深度思考模型的思维链流式推送）
 SSEEventType = Literal["status", "reasoning", "delta", "tool_start", "tool_end", "error", "done"]

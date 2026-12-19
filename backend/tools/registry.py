@@ -3,7 +3,7 @@
 核心职责：
 1. 通过装饰器 + Pydantic 模型自动注册工具，并导出 OpenAI Function Calling JSON Schema。
 2. 执行工具时先做 JSON 解析与 Pydantic 参数校验；失败时返回可读报错文本给模型自我修复，不中断主循环。
-3. 统一对超长工具输出做首尾截断，防止单次 Observation 撑爆上下文窗口。
+3. 统一调用 utils.text_utils 对超长工具输出做首尾截断，防止单次 Observation 撑爆上下文窗口。
 4. 预留 requires_approval 标记，便于 M3 阶段平滑接入 HITL 人工审批。
 """
 
@@ -16,6 +16,8 @@ from pathlib import Path  # 导入 Path 类表示仓库根目录
 from typing import Any, Callable, Type  # 导入类型注解工具
 
 from pydantic import BaseModel, ValidationError  # 导入 Pydantic 基类与参数校验异常类
+
+from backend.utils import clean_json_schema, truncate_output  # 导入通用 Schema 清理与文本截断工具
 
 
 @dataclass
@@ -39,7 +41,7 @@ class ToolSpec:
     def to_openai_schema(self) -> dict[str, Any]:
         """将当前工具定义转换为 OpenAI 标准的 tools function schema 字典。"""
         raw_schema = self.args_model.model_json_schema()  # 调用 Pydantic 生成原始 JSON Schema
-        parameters = _clean_json_schema(raw_schema)  # 清理冗余的 title 字段以节省 Token
+        parameters = clean_json_schema(raw_schema)  # 调用公共工具清理冗余 title 字段以节省 Token
         return {  # 按 OpenAI Function Calling 协议组装返回字典
             "type": "function",  # 工具类型固定为 function
             "function": {  # 函数定义体
@@ -48,38 +50,6 @@ class ToolSpec:
                 "parameters": parameters,  # 清理后的参数 Schema
             },
         }
-
-
-def _clean_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    """递归清理 Pydantic 生成的冗余 title 字段，减少提示词噪声与 Token 消耗。"""
-    cleaned: dict[str, Any] = {}  # 初始化清理后的结果字典
-    for key, value in schema.items():  # 遍历原 Schema 的每个键值对
-        if key == "title":  # 跳过冗余的 title 字段
-            continue  # 进入下一个键
-        if isinstance(value, dict):  # 如果值是嵌套字典
-            cleaned[key] = _clean_json_schema(value)  # 递归清理子字典
-        elif isinstance(value, list):  # 如果值是列表
-            cleaned[key] = [  # 列表推导式逐项处理
-                _clean_json_schema(item) if isinstance(item, dict) else item  # 字典项递归清理，其他项原样保留
-                for item in value  # 遍历列表中每个元素
-            ]
-        else:  # 普通标量值（字符串、数字、布尔等）
-            cleaned[key] = value  # 直接保留原值
-    return cleaned  # 返回清理完成的新字典
-
-
-def truncate_output(text: str, max_chars: int) -> str:
-    """对超过最大字符限制的工具输出进行首尾保留截断，并在中间标注省略字数。"""
-    if len(text) <= max_chars:  # 未超限时直接原样返回
-        return text  # 返回原始文本
-    head_len = int(max_chars * 0.7)  # 头部保留 70% 字符（通常包含关键标题与前文）
-    tail_len = max_chars - head_len  # 尾部保留剩余 30% 字符（通常包含报错堆栈尾部或总结）
-    omitted = len(text) - max_chars  # 计算被省略掉的中间字符总数
-    return (  # 拼接首部、省略提示与尾部
-        f"{text[:head_len]}\n\n"  # 保留头部内容
-        f"... [输出过长，已省略中间 {omitted} 个字符；请缩小查询范围或分页读取] ...\n\n"  # 明确提示模型如何继续分页
-        f"{text[-tail_len:]}"  # 保留尾部内容
-    )
 
 
 class ToolRegistry:

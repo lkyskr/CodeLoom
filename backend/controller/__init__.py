@@ -1,0 +1,7 @@
+"""API 控制器包入口：汇总并导出所有 FastAPI 子路由。"""
+
+from backend.controller.chat_controller import router as chat_router  # 导入对话与会话路由
+from backend.controller.system_controller import router as system_router  # 导入系统状态与配置路由
+
+# 声明本包对外暴露的全部路由对象
+__all__ = ["chat_router", "system_router"]

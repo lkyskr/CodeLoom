@@ -5,8 +5,8 @@ from __future__ import annotations  # 启用延迟类型注解解析
 import subprocess  # 导入子进程模块，安全调用 git 命令（不使用 shell=True）
 from pydantic import BaseModel, Field  # 导入 Pydantic 入参校验模型与字段声明
 
-from backend.tools.fs_tools import resolve_safe_path  # 复用安全路径校验函数
 from backend.tools.registry import ToolContext, ToolRegistry  # 导入工具上下文与注册表
+from backend.utils import resolve_safe_path  # 从公共工具包导入安全路径校验函数
 
 
 class GitLogArgs(BaseModel):

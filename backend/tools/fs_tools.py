@@ -1,9 +1,7 @@
 """文件系统只读工具模块：提供 list_dir、read_file、grep_search 三个代码探索工具。
 
 安全与工程设计：
-- 所有路径必须经过 resolve_safe_path 校验，严禁通过 `../` 越权访问仓库外文件。
-- 自动跳过 .git / .venv / node_modules / __pycache__ 等噪声目录。
-- 自动识别二进制文件，防止输出乱码污染模型上下文。
+- 路径校验、目录忽略表与二进制文件检测统一复用 backend.utils.path_utils。
 """
 
 from __future__ import annotations  # 启用延迟类型注解解析
@@ -17,47 +15,7 @@ from typing import Iterable  # 导入可迭代对象类型注解
 from pydantic import BaseModel, Field  # 导入 Pydantic 入参校验模型与字段声明
 
 from backend.tools.registry import ToolContext, ToolRegistry  # 导入工具上下文与注册表
-
-# 扫描代码仓库时默认忽略的噪声目录集合
-IGNORED_DIRS = {
-    ".git",  # Git 元数据目录
-    ".venv",  # 本地 Python 虚拟环境
-    "venv",  # 常见 Python 虚拟环境名
-    "node_modules",  # Node.js 第三方依赖目录
-    "__pycache__",  # Python 字节码缓存目录
-    ".idea",  # JetBrains IDE 配置目录
-    ".vscode",  # VS Code 配置目录
-    ".pytest_cache",  # pytest 缓存目录
-    "dist",  # 前端构建产物目录
-    "build",  # 通用构建产物目录
-    ".mypy_cache",  # mypy 类型检查缓存
-}
-
-
-def resolve_safe_path(repo_root: Path, rel_path: str) -> Path:
-    """将传入路径解析为目标仓库内部的绝对路径，拦截路径穿越越权访问。"""
-    root = repo_root.resolve()  # 规范化仓库根目录为绝对路径
-    raw = (rel_path or ".").strip()  # 去除首尾空白，空字符串默认表示根目录 '.'
-    candidate = (  # 根据是否为绝对路径拼接出待校验目标路径
-        (root / raw).resolve()  # 相对路径：基于仓库根目录拼接并解析
-        if not Path(raw).is_absolute()  # 判断传入路径是否为相对路径
-        else Path(raw).resolve()  # 绝对路径：直接规范化解析
-    )
-    try:  # 检查解析后的目标路径是否仍处于仓库根目录之下
-        candidate.relative_to(root)  # 若越出 root 会触发 ValueError
-    except ValueError as exc:  # 捕获路径越权异常
-        raise ValueError(f"安全拦截：路径 `{rel_path}` 超出了目标仓库根目录 `{root}`。") from exc  # 抛出安全拦截提示
-    return candidate  # 校验通过，返回安全绝对路径
-
-
-def _is_binary_file(file_path: Path) -> bool:
-    """通过检查文件前 1024 字节是否含空字节（NUL）判断是否为二进制文件。"""
-    try:  # 尝试以二进制只读方式打开文件
-        with file_path.open("rb") as f:  # 打开文件句柄
-            chunk = f.read(1024)  # 仅读取文件头部 1KB 样本
-        return b"\x00" in chunk  # 包含空字节通常判定为二进制文件
-    except OSError:  # 读取失败（权限或句柄异常）时保守视为不可读
-        return True  # 返回 True 跳过该文件
+from backend.utils import IGNORED_DIRS, is_binary_file, resolve_safe_path  # 导入公共路径安全与文件工具
 
 
 class ListDirArgs(BaseModel):
@@ -171,7 +129,7 @@ def register_fs_tools(registry: ToolRegistry) -> None:
             return f"错误：文件 `{args.path}` 不存在。"  # 返回不存在错误
         if not target.is_file():  # 检查是否为普通文件
             return f"错误：`{args.path}` 是目录，请改用 list_dir 查看。"  # 引导模型切换工具
-        if _is_binary_file(target):  # 拦截二进制文件
+        if is_binary_file(target):  # 拦截二进制文件
             return f"错误：文件 `{args.path}` 似乎是二进制文件，不支持文本读取。"  # 返回二进制拦截提示
 
         start = args.start_line  # 获取请求的起始行号
@@ -223,7 +181,7 @@ def register_fs_tools(registry: ToolRegistry) -> None:
         truncated = False  # 标记是否因命中过多而触发截断
 
         for file_path in _iter_searchable_files(target, args.file_glob):  # 遍历候选文本文件
-            if _is_binary_file(file_path):  # 跳过二进制文件
+            if is_binary_file(file_path):  # 跳过二进制文件
                 continue  # 处理下一个文件
             try:  # 尝试读取文本内容
                 content = file_path.read_text(encoding="utf-8", errors="replace")  # 容错解码读取

@@ -3,7 +3,7 @@
 from pathlib import Path  # 导入 Path 类，用于跨平台拼接和解析文件路径
 from pydantic_settings import BaseSettings, SettingsConfigDict  # 导入配置基类与配置字典
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent  # 计算项目根目录绝对路径（backend 的上一级目录）
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent  # 计算项目根目录绝对路径（backend/config 的上两级目录）
 
 
 class Settings(BaseSettings):

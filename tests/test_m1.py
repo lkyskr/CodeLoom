@@ -17,9 +17,10 @@ from types import SimpleNamespace  # 导入 SimpleNamespace 轻量构造 Mock �
 from fastapi.testclient import TestClient  # 导入 FastAPI 官方同步测试客户端
 
 from backend.agent.loop import run_agent_loop  # 导入待测原生 ReAct 执行器
-from backend.config import Settings  # 导入配置类构造测试隔离配置
-from backend.main import build_default_registry, create_app  # 导入应用工厂与默认注册表
-from backend.tools.registry import ToolContext, truncate_output  # 导入上下文与截断辅助函数
+from backend.config import Settings  # 从配置包导入配置类构造测试隔离配置
+from backend.main import create_app  # 导入应用工厂
+from backend.tools import ToolContext, build_default_registry  # 从工具包导入上下文与默认注册表
+from backend.utils import truncate_output  # 从公共工具包导入文本截断辅助函数
 
 
 class _FakeAsyncStream:
