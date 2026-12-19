@@ -39,6 +39,7 @@ async def run_agent_loop(
     cfg: Settings,  # 全局模型与步数配置
     client: AsyncOpenAI | None = None,  # 可选注入客户端（单元测试时传入 Mock）
     planning_mode: bool = False,  # M3 规划模式开关（True 时强约束先调用 update_plan）
+    memory_context: str = "",  # M4 跨会话召回的项目长期记忆段落
     start_step: int = 1,  # 起始推理步号（HITL 审批恢复执行时从挂起后继续递增）
     initial_plan_steps: list[dict[str, Any]] | None = None,  # 恢复执行时继承的当前步骤清单
     on_assistant_step: Callable[..., None] | None = None,  # 可选持久化钩子：每步助手输出完成时触发
@@ -49,8 +50,12 @@ async def run_agent_loop(
     llm = client or create_llm_client(cfg)  # 优先使用外部注入客户端，否则按配置新建
     openai_tools = registry.to_openai_tools()  # 导出全部工具的 JSON Schema 供模型选择
 
-    # 确保消息列表首位始终是针对当前仓库与规划模式的最新 System Prompt
-    system_prompt = build_system_prompt(tool_ctx.repo_root, planning_mode=planning_mode)  # 构造系统提示词
+    # 确保消息列表首位始终是针对当前仓库、规划模式与长期记忆的最新 System Prompt
+    system_prompt = build_system_prompt(
+        tool_ctx.repo_root,
+        planning_mode=planning_mode,
+        memory_context=memory_context,
+    )  # 构造系统提示词
     if not messages or messages[0].get("role") != "system":  # 如果首位还不是 system 消息
         messages.insert(0, {"role": "system", "content": system_prompt})  # 插入到列表开头
     else:  # 首位已是 system 消息

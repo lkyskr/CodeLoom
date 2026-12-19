@@ -119,3 +119,24 @@ class ToolApproval(Base):
     decision_reason: Mapped[str | None] = mapped_column(LONG_TEXT, nullable=True)  # 人工审批附言或拒绝理由
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)  # 发起审批 UTC 时间
     decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # 人工做出决议 UTC 时间
+
+
+class ProjectMemory(Base):
+    """M4 跨会话项目长期记忆表（project_memories）：沉淀项目规范、测试命令与历史排坑经验。"""
+
+    __tablename__ = "project_memories"  # 数据库物理表名
+    __table_args__ = (  # 联合索引 + MySQL 8.0 表选项
+        Index("idx_project_memories_repo_cat", "repo_id", "category"),  # 按仓库与类别检索索引
+        MYSQL_TABLE_OPTS,  # MySQL 专属引擎与字符集配置
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # 记忆唯一 ID（UUID）
+    repo_id: Mapped[str] = mapped_column(String(32), nullable=False)  # 所属代码仓库短哈希标识
+    repo_path: Mapped[str] = mapped_column(String(500), nullable=False, default="")  # 仓库绝对路径
+    category: Mapped[str] = mapped_column(String(32), nullable=False, default="convention")  # 类别：test_command / convention / bugfix_lesson / architecture
+    title: Mapped[str] = mapped_column(String(200), nullable=False)  # 记忆标题（同仓库同类下用于幂等去重）
+    content: Mapped[str] = mapped_column(LONG_TEXT, nullable=False)  # 详细记忆内容
+    source_session_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")  # 来源会话 ID
+    hit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 被新会话召回命中次数
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)  # 创建 UTC 时间
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)  # 最近更新 UTC 时间
