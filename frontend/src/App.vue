@@ -1,0 +1,309 @@
+<script setup>
+import { nextTick, onMounted, ref } from 'vue' // 导入 Vue 3 生命周期钩子、响应式状态与 DOM 刷新工具
+import { clearSession, fetchConfig, streamChat } from './api/agent' // 导入后端 API 与 SSE 流式客户端
+import ChatMessage from './components/ChatMessage.vue' // 导入消息渲染组件
+import Sidebar from './components/Sidebar.vue' // 导入左侧边栏组件
+
+/**
+ * 生成唯一的客户端会话 ID，用于后端区分多轮对话历史
+ * @returns {string} UUID 或时间戳随机串
+ */
+function makeSessionId() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) { // 现代浏览器优先使用原生 UUID v4
+    return crypto.randomUUID() // 返回标准 UUID
+  }
+  return `sess_${Date.now()}_${Math.random().toString(16).slice(2, 8)}` // 兼容降级方案
+}
+
+const config = ref(null) // 后端返回的配置与工具元信息
+const configError = ref('') // 拉取后端配置失败时的错误文案
+const repoPath = ref('') // 当前用户指定的目标代码仓库路径
+const sessionId = ref(makeSessionId()) // 当前活动会话 ID
+const messages = ref([]) // 当前会话的消息展示列表
+const inputText = ref('') // 底部输入框当前文本
+const isStreaming = ref(false) // 标记是否正在接收 SSE 流式响应
+const chatListRef = ref(null) // 对话滚动容器的 DOM 引用
+let abortController = null // 用于支持用户中途点击“停止生成”的控制器
+
+/**
+ * 等待 Vue 完成本轮 DOM 更新后，将对话列表平滑滚动至底部
+ */
+async function scrollToBottom() {
+  await nextTick() // 等待响应式数据映射为最新 DOM
+  if (chatListRef.value) { // 确认容器已挂载
+    chatListRef.value.scrollTop = chatListRef.value.scrollHeight // 滚动到最底端
+  }
+}
+
+/**
+ * 向后端拉取模型配置与工具列表，并初始化默认代码仓库路径
+ */
+async function loadConfig() {
+  try { // 发起配置查询
+    configError.value = '' // 先清空旧错误
+    const data = await fetchConfig() // 请求 /api/config
+    config.value = data // 保存配置响应
+    if (!repoPath.value) { // 首次加载时用后端默认路径填充输入框
+      repoPath.value = data.default_repo_path // 设置默认仓库路径
+    }
+  } catch (err) { // 捕获后端未启动或网络异常
+    configError.value = err.message // 展示友好报错横幅
+  }
+}
+
+/**
+ * 清空当前会话并生成全新 sessionId
+ */
+async function handleNewSession() {
+  if (isStreaming.value) return // 正在推理时禁止重置会话
+  try { // 通知后端释放旧会话内存
+    await clearSession(sessionId.value) // 调用 DELETE /api/sessions/{id}
+  } catch { // 即使后端暂时不可达也允许前端清空界面
+    // 忽略清理异常
+  }
+  sessionId.value = makeSessionId() // 切换为新会话 ID
+  messages.value = [] // 清空界面消息记录
+}
+
+/**
+ * 点击侧边栏快捷提问按钮时自动填入并发送
+ * @param {string} promptText 选中的快捷问题文本
+ */
+function handlePickPrompt(promptText) {
+  inputText.value = promptText // 填充输入框
+  handleSend() // 立即触发发送
+}
+
+/**
+ * 中断当前正在进行的 SSE 流式推理请求
+ */
+function handleStop() {
+  if (abortController) { // 若存在活动中的请求控制器
+    abortController.abort() // 触发 AbortError 中断 fetch 流
+    abortController = null // 释放引用
+  }
+}
+
+/**
+ * 发送用户输入，建立 SSE 流连接并按事件类型实时更新思考过程面板与最终回答
+ */
+async function handleSend() {
+  const text = inputText.value.trim() // 去除首尾空白
+  if (!text || isStreaming.value) return // 空消息或正在生成时直接忽略
+
+  inputText.value = '' // 立即清空输入框
+  messages.value.push({ // 先插入用户消息条目
+    id: `u_${Date.now()}`, // 唯一列表键
+    role: 'user', // 角色：用户
+    text, // 用户提问原文
+  })
+
+  const startedAt = performance.now() // 记录本轮对话起始时间（毫秒）
+  const assistantMsg = { // 构造占位的助手流式消息对象
+    id: `a_${Date.now()}`, // 唯一列表键
+    role: 'assistant', // 角色：助手
+    streaming: true, // 标记流式生成中
+    statusText: '正在连接 Agent...', // 实时状态提示文案
+    elapsedSec: 0, // 已耗时（秒），由定时器实时刷新
+    processItems: [], // 思考过程与工具调用明细列表（显示在折叠下拉面板内）
+    finalText: '', // 最终回复正文（渲染在折叠面板下方）
+    error: '', // 错误提示文本
+    meta: null, // 结束后填入步数、工具次数与 Token 汇总
+  }
+  messages.value.push(assistantMsg) // 推入响应式数组
+  // 取出数组末尾由 Vue 包装后的响应式 Proxy 对象，确保后续属性修改触发视图实时刷新
+  const reactiveAssistant = messages.value[messages.value.length - 1]
+  await scrollToBottom() // 滚动到底部展示新消息
+
+  isStreaming.value = true // 锁定发送态
+  abortController = new AbortController() // 为本次请求创建独立中断控制器
+
+  // 启动实时秒表定时器，每 200ms 刷新一次“思考与执行中 Xs”
+  const timerId = window.setInterval(() => {
+    reactiveAssistant.elapsedSec = Number(((performance.now() - startedAt) / 1000).toFixed(1))
+  }, 200)
+
+  const toolMap = new Map() // 用 call_id -> 响应式 toolItem 映射，便于 tool_end 精准回填
+  let currentStep = 1 // 记录当前所处的 ReAct 推理步号
+
+  /**
+   * 将深度思考流（reasoning_content）增量追加到末尾的 reasoning 条目中
+   * @param {string} piece 思维链增量文本
+   * @param {number} step 当前推理步号
+   */
+  const appendReasoning = (piece, step) => {
+    const items = reactiveAssistant.processItems // 过程条目数组
+    const last = items[items.length - 1] // 查看最后一条
+    if (last && last.type === 'reasoning' && last.step === step) { // 同一步的思维链继续拼接
+      last.content += piece // 追加文本
+    } else { // 否则新开一条深度思考块
+      items.push({ type: 'reasoning', step, content: piece }) // 推入新块
+    }
+  }
+
+  try { // 启动 SSE 流式对话并监听全部 7 类标准事件
+    await streamChat({
+      sessionId: sessionId.value, // 传入当前会话 ID
+      message: text, // 传入用户消息
+      repoPath: repoPath.value.trim(), // 传入目标仓库路径
+      signal: abortController.signal, // 传入取消信号
+      onEvent: (eventName, data) => { // 处理服务端推送的每条 SSE 事件
+        if (eventName === 'status') { // 步数与思考状态更新
+          currentStep = data.step || currentStep // 更新当前步号
+          reactiveAssistant.statusText = data.message || `第 ${currentStep} 步思考中...`
+        } else if (eventName === 'reasoning') { // 深度思考模型思维链增量
+          if (data.content) { // 非空时写入折叠面板
+            reactiveAssistant.statusText = '深度思考中...'
+            appendReasoning(data.content, data.step || currentStep)
+          }
+        } else if (eventName === 'delta') { // 流式正文增量
+          if (data.content) { // 先实时渲染到正文区
+            reactiveAssistant.finalText += data.content
+          }
+        } else if (eventName === 'tool_start') { // 模型决定调用工具
+          // 若在调用工具前模型输出了短暂的过渡思考话术，将其收纳进折叠思考面板，保持最终回复区整洁
+          if (reactiveAssistant.finalText.trim()) {
+            reactiveAssistant.processItems.push({
+              type: 'thought', // 中间思考类型
+              step: data.step || currentStep, // 所属步号
+              content: reactiveAssistant.finalText.trim(), // 暂存的思考说明
+            })
+            reactiveAssistant.finalText = '' // 清空正文区，等待最终回答
+          }
+          reactiveAssistant.statusText = `正在执行 ${data.name}...`
+          const toolItem = { // 构造工具调用过程项
+            type: 'tool', // 条目类型：工具
+            callId: data.call_id, // 唯一调用 ID
+            step: data.step || currentStep, // 所属步号
+            name: data.name, // 工具名
+            arguments: data.arguments, // 入参 JSON
+            status: 'running', // 初始状态：执行中
+            ok: true, // 默认成功标志
+            output: undefined, // 待回填输出
+            durationMs: null, // 待回填耗时
+          }
+          reactiveAssistant.processItems.push(toolItem) // 加入折叠过程列表
+          const reactiveTool = reactiveAssistant.processItems[reactiveAssistant.processItems.length - 1]
+          toolMap.set(data.call_id, reactiveTool) // 登记映射以便 tool_end 回填
+        } else if (eventName === 'tool_end') { // 工具执行完成，更新状态、耗时与 Observation
+          const target = toolMap.get(data.call_id) // 查找对应工具项
+          if (target) { // 回填执行结果
+            target.status = 'done' // 标记已完成
+            target.ok = Boolean(data.ok) // 记录成功/失败
+            target.output = data.output // 写入返回内容
+            target.durationMs = data.duration_ms // 写入耗时（毫秒）
+          }
+        } else if (eventName === 'error') { // 服务端推送的业务或模型报错
+          reactiveAssistant.error = data.message || '执行发生未知错误'
+        } else if (eventName === 'done') { // 整轮 ReAct 执行完成
+          reactiveAssistant.meta = data // 保存步数、工具次数与 Token 汇总
+          if (typeof data.duration_s === 'number') { // 以后端精确统计耗时定格显示
+            reactiveAssistant.elapsedSec = data.duration_s
+          }
+        }
+        scrollToBottom() // 每收到新内容自动贴底滚动
+      },
+    })
+  } catch (err) { // 捕获手动中断或底层网络断开异常
+    if (err.name === 'AbortError') { // 用户主动点击“停止生成”
+      reactiveAssistant.error = '已手动停止本次推理。'
+    } else { // 其他网络或接口报错
+      reactiveAssistant.error = err.message || 'SSE 连接异常'
+    }
+  } finally { // 无论成功失败都必须清理定时器并恢复 UI 交互状态
+    window.clearInterval(timerId) // 停止秒表计时器
+    if (!reactiveAssistant.elapsedSec) { // 兜底补齐耗时
+      reactiveAssistant.elapsedSec = Number(((performance.now() - startedAt) / 1000).toFixed(1))
+    }
+    reactiveAssistant.streaming = false // 触发 ThinkingProcess 自动折叠为单行摘要
+    reactiveAssistant.statusText = '' // 清空实时状态文案
+    isStreaming.value = false // 解除发送锁定
+    abortController = null // 释放控制器引用
+    await scrollToBottom() // 最终滚动到底部
+  }
+}
+
+/**
+ * 监听输入框键盘事件：Enter 直接发送，Shift+Enter 换行
+ * @param {KeyboardEvent} e 键盘事件对象
+ */
+function handleKeydown(e) {
+  if (e.key === 'Enter' && !e.shiftKey) { // 单独按下回车键
+    e.preventDefault() // 阻止插入默认换行符
+    handleSend() // 触发发送
+  }
+}
+
+// 组件挂载后立即向后端加载配置与工具列表
+onMounted(() => {
+  loadConfig()
+})
+</script>
+
+<template>
+  <!-- 整体左右两栏工作台布局 -->
+  <div class="app-shell">
+    <Sidebar
+      :config="config"
+      :repo-path="repoPath"
+      :session-id="sessionId"
+      :is-streaming="isStreaming"
+      @update:repo-path="repoPath = $event"
+      @new-session="handleNewSession"
+      @pick-prompt="handlePickPrompt"
+    />
+
+    <main class="main-panel">
+      <!-- 顶部导航栏 -->
+      <header class="topbar">
+        <div class="topbar-title">代码库理解工作台（原生 ReAct + SSE）</div>
+        <div class="topbar-actions">
+          <button type="button" class="btn-ghost" @click="loadConfig">刷新状态</button>
+        </div>
+      </header>
+
+      <!-- 后端断连或未配置 .env API Key 时的醒目提示横幅 -->
+      <div v-if="configError" class="setup-banner is-error">
+        无法连接到 FastAPI 后端：{{ configError }}。请确认已在项目根目录启动
+        <code>uvicorn backend.main:app --reload</code>。
+      </div>
+      <div v-else-if="config && !config.llm_configured" class="setup-banner">
+        尚未检测到有效的 <code>LLM_API_KEY</code>。请复制项目根目录的
+        <code>.env.example</code> 为 <code>.env</code>，填入你的大模型 API Key 后重启后端。
+      </div>
+
+      <!-- 对话流展示区 -->
+      <section ref="chatListRef" class="chat-list">
+        <div v-if="messages.length === 0" class="empty-state">
+          <h2>欢迎使用 zhc_agent</h2>
+          <p>
+            当前为 <strong>M1 里程碑</strong>：原生手写 Agent Loop + 4 个只读代码工具 + SSE 流式交互。
+          </p>
+          <p class="empty-hint">直接输入关于当前仓库的问题，或点击左侧「快捷提问」观察 Agent 的多步工具调用过程。</p>
+        </div>
+
+        <ChatMessage v-for="msg in messages" :key="msg.id" :msg="msg" />
+      </section>
+
+      <!-- 底部输入与发送/停止控制栏 -->
+      <footer class="composer">
+        <textarea
+          v-model="inputText"
+          class="composer-input"
+          rows="2"
+          :disabled="isStreaming"
+          placeholder="问任何关于目标代码仓库的问题... (Enter 发送，Shift+Enter 换行)"
+          @keydown="handleKeydown"
+        />
+        <div class="composer-actions">
+          <button v-if="isStreaming" type="button" class="btn-danger" @click="handleStop">
+            停止生成
+          </button>
+          <button v-else type="button" class="btn-primary" :disabled="!inputText.trim()" @click="handleSend">
+            发送
+          </button>
+        </div>
+      </footer>
+    </main>
+  </div>
+</template>
