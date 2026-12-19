@@ -39,9 +39,20 @@ zhc_agent/
 ├── ROADMAP.md                   # 本路线图（项目上下文与进度追踪）
 ├── data/                        # 运行期本地数据（加入 .gitignore）
 │   └── app.db                   # SQLite（会话、审批、记忆、Trace）
-├── backend/
-│   ├── main.py                  # FastAPI 入口、SSE 流式对话、审批回调、索引 API
-│   ├── config.py                # 模型、Embedding、安全白名单与路径配置
+├── backend/                     # 根目录仅保留 __init__.py 与 main.py
+│   ├── __init__.py
+│   ├── main.py                  # FastAPI 应用装配、CORS 与路由挂载入口
+│   ├── config/                  # 全局配置包
+│   │   └── settings.py          # pydantic-settings（模型、Embedding、Qdrant 等）
+│   ├── controller/              # API 路由控制层
+│   │   ├── system_controller.py # /api/health、/api/config
+│   │   └── chat_controller.py   # /api/chat/stream SSE、/api/sessions/{id}
+│   ├── schemas/                 # 请求/响应与 SSE 事件数据模型包
+│   │   └── chat.py
+│   ├── utils/                   # 通用辅助工具包
+│   │   ├── path_utils.py        # 安全路径解析、忽略目录与二进制文件检测
+│   │   ├── sse_utils.py         # SSE 事件帧格式化
+│   │   └── text_utils.py        # 工具输出截断、JSON Schema 清理
 │   ├── agent/
 │   │   ├── loop.py              # 核心 Agent Loop（ReAct / Plan-Execute / Reflection）
 │   │   ├── prompts.py           # System Prompt、规划与反思 Prompt 模板
