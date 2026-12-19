@@ -3,12 +3,14 @@ import { nextTick, onMounted, ref } from 'vue' // 导入 Vue 3 生命周期钩�
 import {
   deleteSession, // 软删除会话 API
   fetchConfig, // 拉取后端配置与数据库方言 API
+  fetchRagStatus, // 拉取 M2 知识库索引状态 API
   fetchSessionMessages, // 加载历史会话完整记录 API
   fetchSessions, // 拉取历史会话列表 API
   renameSession, // 重命名会话 API
   streamChat, // SSE 流式对话客户端
 } from './api/agent'
 import ChatMessage from './components/ChatMessage.vue' // 导入消息渲染组件
+import KnowledgeBasePanel from './components/KnowledgeBasePanel.vue' // 导入 M2 知识库管理抽屉面板
 import Sidebar from './components/Sidebar.vue' // 导入左侧边栏组件
 
 const ACTIVE_SESSION_STORAGE_KEY = 'codeloom_active_session_id' // 浏览器本地仅保存当前选中会话指针（真实数据在服务端数据库）
@@ -51,6 +53,8 @@ function readActiveSessionPointer() {
 const config = ref(null) // 后端返回的配置与工具元信息
 const configError = ref('') // 拉取后端配置失败时的错误文案
 const repoPath = ref('') // 当前用户指定的目标代码仓库路径
+const ragStatus = ref(null) // M2 代码知识库索引状态（Qdrant 连通性、已索引文件数等）
+const kbOpen = ref(false) // 知识库管理抽屉面板的展开开关
 const sessionId = ref(readActiveSessionPointer() || makeSessionId()) // 当前活动会话 ID
 const sessions = ref([]) // 从后端数据库加载的活跃历史会话列表
 const messages = ref([]) // 当前会话的消息展示列表
@@ -107,6 +111,17 @@ function jumpToBottom() {
 }
 
 /**
+ * 向后端查询当前目标仓库的 M2 知识库索引状态与 Qdrant 连通性
+ */
+async function loadRagStatus() {
+  try { // 拉取知识库状态
+    ragStatus.value = await fetchRagStatus(repoPath.value.trim()) // 更新顶栏与抽屉状态数据
+  } catch { // 后端未启动时静默保持空值
+    // 由 configError 横幅统一提示后端连接异常
+  }
+}
+
+/**
  * 向后端拉取模型配置与工具列表，并初始化默认代码仓库路径
  */
 async function loadConfig() {
@@ -117,6 +132,7 @@ async function loadConfig() {
     if (!repoPath.value) { // 首次加载时用后端默认路径填充输入框
       repoPath.value = data.default_repo_path // 设置默认仓库路径
     }
+    await loadRagStatus() // 同步拉取该仓库的知识库状态
   } catch (err) { // 捕获后端未启动或网络异常
     configError.value = err.message // 展示友好报错横幅
   }
@@ -390,8 +406,18 @@ onMounted(async () => {
     <main class="main-panel">
       <!-- 顶部导航栏 -->
       <header class="topbar">
-        <div class="topbar-title">代码库理解工作台（原生 ReAct + 企业级会话持久化）</div>
+        <div class="topbar-title">代码库理解工作台（原生 ReAct + 企业级持久化 + M2 Agentic RAG）</div>
         <div class="topbar-actions">
+          <button
+            type="button"
+            class="btn-kb"
+            title="打开代码知识库管理与混合检索调试面板"
+            @click="kbOpen = true; loadRagStatus()"
+          >
+            <span class="kb-dot" :class="ragStatus?.qdrant_connected ? 'is-ok' : 'is-off'" />
+            <span>知识库</span>
+            <span v-if="ragStatus" class="kb-count">{{ ragStatus.indexed_files }} 文件</span>
+          </button>
           <button type="button" class="btn-ghost" @click="loadConfig(); loadSessions()">刷新状态</button>
         </div>
       </header>
@@ -456,5 +482,15 @@ onMounted(async () => {
         </div>
       </footer>
     </main>
+
+    <!-- M2 右侧滑出式代码知识库管理与混合检索调试面板 -->
+    <KnowledgeBasePanel
+      :open="kbOpen"
+      :repo-path="repoPath"
+      :status="ragStatus"
+      @close="kbOpen = false"
+      @update:repo-path="(val) => { repoPath = val }"
+      @status-updated="(next) => { ragStatus = next }"
+    />
   </div>
 </template>

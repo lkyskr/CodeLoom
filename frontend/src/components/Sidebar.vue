@@ -80,7 +80,7 @@ function cancelRename() {
     <div class="brand">
       <div class="brand-title">
         <span>CodeLoom</span>
-        <span class="milestone-tag">M1+DB</span>
+        <span class="milestone-tag">M2·RAG</span>
       </div>
       <p class="brand-sub">代码库理解与修 Bug Web Agent</p>
     </div>

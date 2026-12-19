@@ -961,3 +961,361 @@ button {
 .muted {
   color: var(--text-muted);
 }
+
+/* ==========================================
+ * M2 代码知识库管理抽屉、进度条与引用片段卡片样式
+ * ========================================== */
+.btn-kb {
+  display: inline-flex; /* 行内弹性排列状态点、标题与文件计数 */
+  align-items: center; /* 垂直居中 */
+  gap: 6px; /* 元素间距 */
+  background: var(--surface-2); /* 深色次级底色 */
+  color: var(--text); /* 主文本色 */
+  border: 1px solid var(--border); /* 细边框 */
+  border-radius: 8px; /* 圆角 */
+  padding: 5px 10px; /* 内边距 */
+  font-size: 12px; /* 紧凑字号 */
+  cursor: pointer; /* 指针光标 */
+}
+
+.btn-kb:hover {
+  border-color: var(--accent); /* 悬停高亮主蓝色 */
+}
+
+.kb-dot {
+  width: 7px; /* 状态圆点宽度 */
+  height: 7px; /* 状态圆点高度 */
+  border-radius: 50%; /* 圆形 */
+}
+
+.kb-dot.is-ok {
+  background: var(--ok); /* 已连接绿点 */
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.7); /* 轻微绿光 */
+}
+
+.kb-dot.is-off {
+  background: var(--warn); /* 未连接琥珀点 */
+}
+
+.kb-count {
+  padding: 1px 6px; /* 徽章内边距 */
+  border-radius: 999px; /* 胶囊形状 */
+  background: var(--link-bg); /* 亮蓝半透明底 */
+  color: var(--link); /* 亮蓝文字 */
+  font-family: var(--mono); /* 等宽字体 */
+  font-size: 11px; /* 小号数字 */
+}
+
+.kb-backdrop {
+  position: fixed; /* 覆盖全屏遮罩层 */
+  inset: 0; /* 四边贴合视口 */
+  background: rgba(0, 0, 0, 0.55); /* 半透明暗色遮罩 */
+  z-index: 100; /* 置于顶层 */
+  display: flex; /* 右侧对齐抽屉 */
+  justify-content: flex-end; /* 靠右显示 */
+}
+
+.kb-drawer {
+  width: min(560px, 92vw); /* 响应式宽度上限 560px */
+  height: 100%; /* 撑满视口高度 */
+  background: var(--surface); /* 面板背景色 */
+  border-left: 1px solid var(--border); /* 左侧分隔线 */
+  display: flex; /* 纵向布局 */
+  flex-direction: column; /* 顶栏固定、内容区独立滚动 */
+  box-shadow: -8px 0 28px rgba(0, 0, 0, 0.45); /* 左侧阴影 */
+}
+
+.kb-header {
+  display: flex; /* 左右分布标题与关闭按钮 */
+  align-items: flex-start; /* 顶部对齐 */
+  justify-content: space-between; /* 两端对齐 */
+  padding: 16px 18px; /* 头部内边距 */
+  border-bottom: 1px solid var(--border); /* 底部分隔线 */
+}
+
+.kb-title {
+  font-size: 15px; /* 抽屉主标题字号 */
+  font-weight: 700; /* 加粗 */
+}
+
+.kb-subtitle {
+  margin-top: 3px; /* 副标题间距 */
+  font-size: 11px; /* 小字说明 */
+  color: var(--text-muted); /* 次要文字色 */
+}
+
+.kb-body {
+  flex: 1; /* 占据剩余高度 */
+  overflow-y: auto; /* 允许内部垂直滚动 */
+  padding: 16px 18px; /* 内容区留白 */
+  display: flex; /* 纵向堆叠卡片 */
+  flex-direction: column; /* 垂直排列 */
+  gap: 14px; /* 卡片间距 */
+}
+
+.kb-card {
+  background: var(--bg); /* 深色卡片底 */
+  border: 1px solid var(--border); /* 边框 */
+  border-radius: 10px; /* 圆角 */
+  padding: 14px; /* 卡片内边距 */
+  display: flex; /* 纵向排列内部元素 */
+  flex-direction: column; /* 垂直方向 */
+  gap: 10px; /* 元素间距 */
+}
+
+.kb-section-title {
+  font-size: 13px; /* 分区标题字号 */
+  font-weight: 600; /* 半粗体 */
+  color: var(--text); /* 主文本色 */
+}
+
+.kb-input-row {
+  display: flex; /* 输入框与按钮同行 */
+  gap: 8px; /* 间距 */
+}
+
+.kb-input {
+  flex: 1; /* 输入框占满剩余宽度 */
+  background: var(--surface-2); /* 输入框深色底 */
+  color: var(--text); /* 文本色 */
+  border: 1px solid var(--border); /* 边框 */
+  border-radius: 7px; /* 圆角 */
+  padding: 7px 10px; /* 内边距 */
+  font-size: 12px; /* 字号 */
+  font-family: var(--mono); /* 等宽字体适合路径与代码查询 */
+}
+
+.kb-input:focus {
+  outline: none; /* 移除默认外框 */
+  border-color: var(--accent); /* 聚焦高亮蓝框 */
+}
+
+.kb-input-sub {
+  width: 100%; /* 副过滤输入框全宽 */
+}
+
+.kb-metrics-grid {
+  display: grid; /* 2x2 指标网格 */
+  grid-template-columns: repeat(2, 1fr); /* 两列等宽 */
+  gap: 8px; /* 网格间距 */
+}
+
+.kb-metric {
+  background: var(--surface); /* 指标小卡片底色 */
+  border: 1px solid var(--border); /* 细边框 */
+  border-radius: 8px; /* 圆角 */
+  padding: 8px 10px; /* 内边距 */
+  display: flex; /* 纵向排列标签与数值 */
+  flex-direction: column; /* 垂直排列 */
+  gap: 2px; /* 间距 */
+}
+
+.kb-metric-label {
+  font-size: 11px; /* 指标标签小字 */
+  color: var(--text-muted); /* 柔和灰 */
+}
+
+.kb-metric-val {
+  font-size: 13px; /* 指标数值字号 */
+  font-weight: 600; /* 加粗 */
+}
+
+.kb-metric-val.is-ok {
+  color: var(--ok); /* 正常绿 */
+}
+
+.kb-metric-val.is-err {
+  color: var(--err); /* 异常红 */
+}
+
+.kb-mono {
+  font-family: var(--mono); /* 等宽显示模型名 */
+  font-size: 12px; /* 适中字号 */
+  word-break: break-all; /* 防止长模型名撑破 */
+}
+
+.kb-lang-tags {
+  display: flex; /* 语言标签自动换行 */
+  flex-wrap: wrap; /* 允许换行 */
+  gap: 6px; /* 标签间距 */
+}
+
+.kb-lang-chip {
+  font-size: 11px; /* 小号字 */
+  font-family: var(--mono); /* 等宽字体 */
+  padding: 2px 8px; /* 内边距 */
+  border-radius: 999px; /* 胶囊圆角 */
+  background: var(--surface-2); /* 深底 */
+  border: 1px solid var(--border); /* 细框 */
+  color: var(--text-muted); /* 次要文字 */
+}
+
+.kb-actions {
+  display: flex; /* 建库按钮同行 */
+  gap: 8px; /* 按钮间距 */
+}
+
+.kb-progress-box {
+  display: flex; /* 纵向排列进度文字与进度条 */
+  flex-direction: column; /* 垂直方向 */
+  gap: 6px; /* 间距 */
+}
+
+.kb-progress-meta {
+  display: flex; /* 左右展示当前文件与百分比 */
+  justify-content: space-between; /* 两端对齐 */
+  font-size: 11px; /* 紧凑字号 */
+  color: var(--text-muted); /* 次要色 */
+}
+
+.kb-progress-msg {
+  overflow: hidden; /* 超长路径省略 */
+  text-overflow: ellipsis; /* 省略号 */
+  white-space: nowrap; /* 单行展示 */
+  max-width: 82%; /* 预留右侧百分比宽度 */
+}
+
+.kb-progress-pct {
+  font-family: var(--mono); /* 等宽百分比 */
+  color: var(--link); /* 高亮亮蓝 */
+}
+
+.kb-progress-track {
+  height: 6px; /* 进度条轨道高度 */
+  border-radius: 999px; /* 圆角轨道 */
+  background: var(--surface-2); /* 轨道底色 */
+  overflow: hidden; /* 裁切内部填充条 */
+}
+
+.kb-progress-fill {
+  height: 100%; /* 撑满轨道高度 */
+  background: linear-gradient(90deg, var(--accent), var(--link)); /* 蓝青渐变填充 */
+  transition: width 0.2s ease; /* 平滑进度过渡 */
+}
+
+.kb-summary-box {
+  display: flex; /* 建库统计标签横排 */
+  flex-wrap: wrap; /* 自动换行 */
+  gap: 8px; /* 间距 */
+  font-size: 11px; /* 小号字体 */
+  font-family: var(--mono); /* 等宽数字 */
+  color: var(--ok); /* 成功绿色 */
+  background: rgba(34, 197, 94, 0.08); /* 柔和绿底 */
+  border: 1px solid rgba(34, 197, 94, 0.28); /* 绿边框 */
+  border-radius: 7px; /* 圆角 */
+  padding: 6px 10px; /* 内边距 */
+}
+
+.kb-alert {
+  font-size: 12px; /* 提示字号 */
+  padding: 8px 10px; /* 内边距 */
+  border-radius: 7px; /* 圆角 */
+}
+
+.kb-alert.is-warn {
+  background: rgba(245, 158, 11, 0.12); /* 琥珀提示底 */
+  border: 1px solid rgba(245, 158, 11, 0.35); /* 琥珀边框 */
+  color: #fcd34d; /* 亮黄文字 */
+}
+
+.kb-alert.is-err {
+  background: rgba(239, 68, 68, 0.12); /* 红提示底 */
+  border: 1px solid rgba(239, 68, 68, 0.35); /* 红边框 */
+  color: #fca5a5; /* 亮红文字 */
+}
+
+/* 回答内行号引用徽章 & 引用片段卡片 */
+.citation-inline {
+  display: inline-block; /* 行内徽章 */
+  padding: 0 5px; /* 紧凑左右留白 */
+  margin: 0 1px; /* 微小外距 */
+  border-radius: 4px; /* 圆角 */
+  background: var(--link-bg); /* 亮蓝半透明底 */
+  color: var(--link); /* 高对比度亮天蓝 */
+  font-family: var(--mono); /* 等宽字体 */
+  font-size: 12px; /* 紧凑字号 */
+}
+
+.msg-citations {
+  margin-top: 10px; /* 与正文间距 */
+  display: flex; /* 纵向排列标题与引用卡片 */
+  flex-direction: column; /* 垂直方向 */
+  gap: 6px; /* 间距 */
+}
+
+.msg-citations-title {
+  font-size: 12px; /* 小标题字号 */
+  color: var(--text-muted); /* 次要色 */
+  font-weight: 600; /* 半粗体 */
+}
+
+.msg-citations-list,
+.kb-hits-list {
+  display: flex; /* 纵向堆叠引用卡片 */
+  flex-direction: column; /* 垂直方向 */
+  gap: 6px; /* 卡片间距 */
+}
+
+.citation-card {
+  background: var(--surface); /* 卡片背景 */
+  border: 1px solid var(--border); /* 边框 */
+  border-radius: 8px; /* 圆角 */
+  overflow: hidden; /* 裁切展开体 */
+}
+
+.citation-card-head {
+  width: 100%; /* 整行可点击 */
+  display: flex; /* 横向排布引用标签、符号名与得分 */
+  align-items: center; /* 垂直居中 */
+  gap: 8px; /* 间距 */
+  padding: 7px 10px; /* 内边距 */
+  background: transparent; /* 透明底 */
+  border: none; /* 无默认按钮框 */
+  color: var(--text); /* 文本色 */
+  cursor: pointer; /* 指针光标 */
+  text-align: left; /* 左对齐 */
+}
+
+.citation-card-head:hover {
+  background: var(--surface-2); /* 悬停高亮行 */
+}
+
+.citation-badge {
+  font-family: var(--mono); /* 等宽引用标签 */
+  font-size: 11px; /* 小号字 */
+  color: var(--link); /* 亮天蓝 */
+  background: var(--link-bg); /* 亮蓝底 */
+  padding: 2px 6px; /* 内边距 */
+  border-radius: 4px; /* 圆角 */
+  flex-shrink: 0; /* 不被压缩 */
+}
+
+.citation-symbol {
+  font-family: var(--mono); /* 等宽符号名 */
+  font-size: 12px; /* 字号 */
+  color: var(--text); /* 主文本 */
+  overflow: hidden; /* 超长省略 */
+  text-overflow: ellipsis; /* 省略号 */
+  white-space: nowrap; /* 单行显示 */
+  flex: 1; /* 占据中间空间 */
+}
+
+.citation-score {
+  font-family: var(--mono); /* 等宽分数 */
+  font-size: 11px; /* 小号字 */
+  color: var(--text-muted); /* 次要色 */
+  flex-shrink: 0; /* 不压缩 */
+}
+
+.citation-card-body {
+  border-top: 1px solid var(--border); /* 顶部分隔线 */
+  padding: 8px 10px; /* 展开区内边距 */
+  background: var(--bg); /* 深色代码底 */
+}
+
+.citation-score-detail {
+  font-family: var(--mono); /* 等宽得分明细 */
+  font-size: 11px; /* 小字 */
+  color: var(--text-muted); /* 柔和灰 */
+  margin-bottom: 6px; /* 与代码间距 */
+}

@@ -149,7 +149,19 @@ function describeTool(tool) {
       fullHint: args.path || '整个仓库', // 完整范围提示
     }
   }
-  return { // 未来扩展新工具（如 M2 RAG / M3 edit_file）的通用兜底样式
+  if (tool.name === 'search_codebase') { // 知识库混合检索：展示 `检索知识库 ◈ "查询词"`
+    const queryText = args.query || '' // 检索查询词
+    const scopeSuffix = args.path_prefix ? ` (${args.path_prefix})` : '' // 路径前缀后缀
+    return {
+      verb: '检索知识库', // 动作动词
+      icon: '◈', // 语义知识库符号
+      iconClass: 'icon-search', // 复用检索高亮图标样式
+      target: `"${queryText}"`, // 查询词
+      suffix: scopeSuffix, // 范围过滤后缀
+      fullHint: `语言: ${args.language || '全部'} | top_k=${args.top_k ?? 5}`, // 悬停详情
+    }
+  }
+  return { // 未来扩展新工具（如 M3 edit_file / run_shell）的通用兜底样式
     verb: '调用工具', // 通用动词
     icon: '⚙', // 通用图标
     iconClass: 'icon-code', // 默认样式

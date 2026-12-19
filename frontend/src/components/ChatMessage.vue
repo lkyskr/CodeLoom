@@ -1,14 +1,66 @@
 <script setup>
+import { computed, reactive } from 'vue' // 导入 Vue 3 计算属性与响应式字典
 import { marked } from 'marked' // 导入轻量 Markdown 解析库
 import ThinkingProcess from './ThinkingProcess.vue' // 导入极简层级折叠思考过程组件
 
 // 定义组件入参：接收单条用户或助手消息对象
-defineProps({
+const props = defineProps({
   msg: { // 消息对象（user 含 text；assistant 含 processItems、finalText、elapsedSec、streaming 等）
     type: Object, // 对象类型
     required: true, // 必传属性
   },
 })
+
+const expandedCitations = reactive({}) // 记录每条代码引用片段卡片的展开/折叠状态
+
+/**
+ * 从当前助手消息的 `search_codebase` 工具输出中解析结构化代码引用片段，供回答底部渲染引用卡片
+ */
+const ragCitations = computed(() => {
+  const items = props.msg?.processItems || [] // 读取过程条目
+  const citations = [] // 收集解析出的引用卡片
+  const seen = new Set() // 按 citation 去重防止重复卡片
+  // 匹配 rag_tool.py 产出的分段标题行：`--- [1] [path:start-end] | 符号: xxx | 语言: yyy | 得分: 0.85 ... ---`
+  const headerRe = /^---\s*\[\d+\]\s*(\[[^\]]+:\d+-\d+\])\s*\|\s*符号:\s*([^|]+)\|\s*语言:\s*([^|]+)\|\s*得分:\s*([\d.]+)/ // 标题解析正则
+
+  for (const item of items) { // 遍历工具调用条目
+    if (item.type !== 'tool' || item.name !== 'search_codebase' || !item.output) continue // 仅提取知识库检索输出
+    const lines = String(item.output).split('\n') // 按行拆分输出文本
+    let current = null // 当前正在收集的引用对象
+    for (const line of lines) { // 逐行扫描
+      const m = line.match(headerRe) // 检测新片段标题
+      if (m) { // 命中新片段
+        if (current) citations.push(current) // 保存上一片段
+        const key = m[1] // 引用标识 `[文件路径:起止行号]`
+        if (seen.has(key)) { // 跳过重复引用
+          current = null // 重置当前对象
+          continue // 继续扫描
+        }
+        seen.add(key) // 登记去重集合
+        current = { // 构造引用卡片数据对象
+          key, // 唯一键
+          citation: m[1], // 标准引用 `[path:start-end]`
+          symbol: m[2].trim(), // 符号名称
+          language: m[3].trim(), // 语言名称
+          score: m[4].trim(), // 综合得分
+          codeLines: [], // 带行号的代码行缓存
+        }
+      } else if (current && /^\s*\d+\s*\|/.test(line)) { // 收集带行号的源码正文
+        current.codeLines.push(line) // 追加代码行
+      }
+    }
+    if (current) citations.push(current) // 收尾保存最后一个片段
+  }
+  return citations.map((c) => ({ ...c, code: c.codeLines.join('\n') })) // 拼合完整预览代码文本
+})
+
+/**
+ * 切换单条代码引用卡片的源码展开与收起
+ * @param {string} key 引用唯一键
+ */
+function toggleCitation(key) {
+  expandedCitations[key] = !expandedCitations[key] // 翻转展开状态
+}
 
 // 全局配置 marked：启用 GitHub 风格 Markdown 与单换行转 <br>
 marked.setOptions({
@@ -37,7 +89,12 @@ function renderMarkdown(md) {
   if (!md) return '' // 空文本直接返回空串
   // 过滤并转义潜在的 <script> 标签，防范 XSS 风险
   const safeInput = md.replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, (m) => escapeHtml(m))
-  return marked.parse(safeInput) // 调用 marked 编译为 HTML
+  const html = marked.parse(safeInput) // 调用 marked 编译为 HTML
+  // 将正文中的 `[文件路径:起止行号]` 引用高亮包装为美观的代码引用徽章
+  return html.replace(
+    /\[([A-Za-z0-9_.\-/\\]+:\d+(?:-\d+)?)\]/g,
+    '<span class="citation-inline">[$1]</span>',
+  ) // 返回带行号引用高亮的 HTML
 }
 </script>
 
@@ -66,6 +123,23 @@ function renderMarkdown(md) {
           class="markdown-body"
           v-html="renderMarkdown(msg.finalText)"
         />
+
+        <!-- 若本轮调用了知识库混合检索，在回答下方展示可展开的引用片段卡片 -->
+        <div v-if="ragCitations.length > 0" class="msg-citations">
+          <div class="msg-citations-title">知识库引用片段 ({{ ragCitations.length }})</div>
+          <div class="msg-citations-list">
+            <div v-for="cit in ragCitations" :key="cit.key" class="citation-card">
+              <button type="button" class="citation-card-head" @click="toggleCitation(cit.key)">
+                <span class="citation-badge">{{ cit.citation }}</span>
+                <span class="citation-symbol">{{ cit.symbol }}</span>
+                <span class="citation-score">{{ cit.language }} · {{ cit.score }}</span>
+              </button>
+              <div v-if="expandedCitations[cit.key]" class="citation-card-body">
+                <pre class="tool-pre">{{ cit.code }}</pre>
+              </div>
+            </div>
+          </div>
+        </div>
 
         <div v-if="msg.error" class="error-banner">
           ⚠ {{ msg.error }}

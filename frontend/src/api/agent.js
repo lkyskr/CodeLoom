@@ -156,3 +156,102 @@ export async function streamChat({ sessionId, message, repoPath, signal, onEvent
     dispatchBlock(buffer) // 解析最后一条事件
   }
 }
+
+/**
+ * 查询指定代码仓库的 M2 知识库索引状态、Qdrant 连通性与语言分布
+ * @param {string} repoPath 目标代码仓库路径（为空使用后端默认路径）
+ * @returns {Promise<Object>} RagStatusResponse 对象
+ */
+export async function fetchRagStatus(repoPath = '') {
+  const query = repoPath ? `?repo_path=${encodeURIComponent(repoPath)}` : '' // 按需拼接仓库路径查询参数
+  const res = await fetch(`/api/rag/status${query}`) // 发起 GET 状态查询
+  if (!res.ok) { // 检查 HTTP 响应状态
+    throw new Error(`查询知识库状态失败 (${res.status})`) // 抛出带状态码的错误
+  }
+  return res.json() // 解析并返回 JSON 状态对象
+}
+
+/**
+ * 发起知识库 SSE 流式建库请求（支持增量更新与全量重建），实时回传建库进度
+ * @param {Object} params 请求参数集合
+ * @param {string} params.repoPath 目标代码仓库路径
+ * @param {boolean} params.fullRebuild 是否全量重建（false 为按文件 Hash 增量更新）
+ * @param {(eventName: string, data: Object) => void} params.onEvent 进度/完成/报错事件回调
+ */
+export async function streamRagIndex({ repoPath = '', fullRebuild = false, onEvent }) {
+  const res = await fetch('/api/rag/index/stream', { // 向后端建库 SSE 接口发起 POST 请求
+    method: 'POST', // POST 传递建库参数
+    headers: { 'Content-Type': 'application/json' }, // 声明 JSON 请求体
+    body: JSON.stringify({ // 序列化入参
+      repo_path: repoPath || null, // 目标仓库路径
+      full_rebuild: Boolean(fullRebuild), // 全量重建标志
+    }),
+  })
+  if (!res.ok) { // 拦截非 2xx 错误
+    const errText = await res.text() // 读取原始报错
+    throw new Error(`建库请求失败 (${res.status}): ${errText}`) // 抛出完整异常
+  }
+
+  const reader = res.body.getReader() // 获取流读取器
+  const decoder = new TextDecoder('utf-8') // 创建 UTF-8 流式解码器
+  let buffer = '' // 跨分片事件缓冲区
+
+  /**
+   * 解析单条建库 SSE 事件块并通知回调
+   * @param {string} rawBlock 原始事件块
+   */
+  const dispatchBlock = (rawBlock) => {
+    const lines = rawBlock.replace(/\r\n/g, '\n').split('\n') // 拆分事件行
+    let eventName = 'message' // 默认事件名
+    const dataLines = [] // 收集 data 行
+    for (const line of lines) { // 逐行解析前缀
+      if (line.startsWith('event:')) { // 读取事件名
+        eventName = line.slice(6).trim() // 去除前缀
+      } else if (line.startsWith('data:')) { // 读取数据载荷
+        dataLines.push(line.slice(5).trim()) // 收集 JSON 文本
+      }
+    }
+    if (dataLines.length === 0) return // 忽略空帧
+    try { // 解析 JSON 载荷
+      onEvent(eventName, JSON.parse(dataLines.join('\n'))) // 回调结构化事件
+    } catch { // 非法 JSON 兜底透传
+      onEvent(eventName, { message: dataLines.join('\n') }) // 降级透传
+    }
+  }
+
+  while (true) { // 持续消费流分片直至完成
+    const { value, done } = await reader.read() // 读取下一个分片
+    if (done) break // 流结束跳出
+    buffer += decoder.decode(value, { stream: true }) // 增量解码拼接
+    const blocks = buffer.replace(/\r\n/g, '\n').split('\n\n') // 按标准 SSE 帧分隔
+    buffer = blocks.pop() || '' // 保留末尾可能未收全的半帧
+    for (const block of blocks) { // 逐条分发完整事件
+      if (block.trim()) dispatchBlock(block) // 分发非空块
+    }
+  }
+  if (buffer.trim()) dispatchBlock(buffer) // 冲刷残留事件
+}
+
+/**
+ * 调用后端混合检索引擎（Vector + BM25 + RRF + Rerank）直接试搜代码知识库
+ * @param {Object} params 检索参数
+ * @returns {Promise<Object>} RagSearchResponse 对象
+ */
+export async function searchKnowledgeBase({ query, repoPath = '', pathPrefix = '', language = '', topK = 5 }) {
+  const res = await fetch('/api/rag/search', { // 发起混合检索 POST 请求
+    method: 'POST', // POST 传递查询参数
+    headers: { 'Content-Type': 'application/json' }, // 声明 JSON 请求体
+    body: JSON.stringify({ // 序列化检索入参
+      query, // 查询问题或关键词
+      repo_path: repoPath || null, // 目标仓库路径
+      path_prefix: pathPrefix || '', // 可选路径前缀
+      language: language || '', // 可选语言过滤
+      top_k: topK, // 返回条数
+    }),
+  })
+  if (!res.ok) { // 检查响应状态
+    const errText = await res.text() // 读取错误详情
+    throw new Error(`混合检索失败 (${res.status}): ${errText}`) // 抛出异常
+  }
+  return res.json() // 返回命中列表 JSON
+}
