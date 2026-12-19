@@ -16,6 +16,12 @@ from backend.schemas.approval import (  # 导入 M3 HITL 人工审批数据模�
     ApprovalDecisionRequest,
     ApprovalItemResponse,
 )
+from backend.schemas.m4 import (  # 导入 M4 长期记忆与 MCP 数据模型
+    ConnectMCPRequest,
+    CreateMemoryRequest,
+    MCPServerResponse,
+    MemoryItemResponse,
+)
 from backend.schemas.rag import (  # 导入 M2 知识库索引与混合检索数据模型
     RagIndexRequest,
     RagIndexSummaryResponse,
@@ -30,7 +36,11 @@ __all__ = [
     "ApprovalItemResponse",
     "ChatRequest",
     "ConfigResponse",
+    "ConnectMCPRequest",
+    "CreateMemoryRequest",
     "CreateSessionRequest",
+    "MCPServerResponse",
+    "MemoryItemResponse",
     "RagIndexRequest",
     "RagIndexSummaryResponse",
     "RagSearchRequest",

@@ -11,7 +11,9 @@ from fastapi import APIRouter, HTTPException, Query, Request  # 导入路由、H
 from fastapi.responses import StreamingResponse  # 导入流式响应类实现 SSE 推送
 
 from backend.agent.loop import run_agent_loop  # 导入原生 ReAct 流式执行器
+from backend.agent.multi_agent import run_multi_agent_pipeline  # 导入 M4 Planner->Coder->Reviewer 多智能体编排器
 from backend.config import settings  # 导入全局配置单例
+from backend.memory import LongTermMemoryManager  # 导入 M4 跨会话长期记忆管理器
 from backend.schemas import (  # 导入请求与响应校验模型
     ChatRequest,
     CreateSessionRequest,
@@ -92,6 +94,7 @@ async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
     app_state = request.app.state  # 获取应用状态引用
     chat_service: ChatService = app_state.chat_service  # 获取对话持久化服务
     approval_service: ApprovalService = app_state.approval_service  # 获取 HITL 人工审批服务
+    memory_manager: LongTermMemoryManager = app_state.memory_manager  # 获取 M4 长期记忆管理器
 
     async def event_generator() -> AsyncGenerator[str, None]:
         """内部异步生成器：负责前置校验、加载数据库上下文、实时落库并推送 SSE 帧。"""
@@ -136,6 +139,12 @@ async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
             max_output_chars=settings.max_tool_output_chars,  # 设置单次输出截断阈值
         )
 
+        # 2.5 M4 长期记忆自动召回：按当前仓库与提问检索最相关的项目规范与历史排坑经验
+        memory_context = ""  # 默认空记忆段落
+        if settings.long_term_memory_enabled:  # 开启长期记忆时自动召回
+            recalled = memory_manager.recall_memories(repo_root, req.message, top_k=5)  # 召回 Top-5 记忆
+            memory_context = memory_manager.format_memories_for_prompt(recalled)  # 格式化为 Prompt 段落
+
         # 3. 定义每步助手决策、每次工具结果与 HITL 审批挂起的实时落库回调
         def _persist_assistant_step(**kwargs: Any) -> None:
             """实时保存单步助手决策或最终回答到数据库。"""
@@ -155,19 +164,48 @@ async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
                 **kwargs,
             )
 
-        # 4. 启动原生 ReAct 执行循环，将每条内部事件封装为标准 SSE 帧推向客户端
-        async for evt in run_agent_loop(
-            messages=history,  # 传入从数据库还原的多轮上下文
-            registry=app_state.registry,  # 传入工具注册表
-            tool_ctx=tool_ctx,  # 传入仓库上下文
-            cfg=settings,  # 传入全局配置
-            client=app_state.llm_client,  # 传入测试客户端或 None
-            planning_mode=req.planning_mode,  # 传入前端规划模式开关
-            on_assistant_step=_persist_assistant_step,  # 绑定助手落库回调
-            on_tool_result=_persist_tool_result,  # 绑定工具结果落库回调
-            on_approval_required=_persist_pending_approval,  # 绑定 M3 HITL 审批挂起落库回调
-        ):
+        # 4. 按 execution_mode 选择单 Agent ReAct 或 M4 Multi-Agent（Planner -> Coder -> Reviewer）
+        interrupted = False  # 标记本轮是否因 HITL 审批挂起中断
+        if req.execution_mode == "multi_agent":  # 多智能体协作编排模式
+            event_stream = run_multi_agent_pipeline(
+                user_message=req.message,
+                registry=app_state.registry,
+                tool_ctx=tool_ctx,
+                cfg=settings,
+                client=app_state.llm_client,
+                memory_context=memory_context,
+                on_assistant_step=_persist_assistant_step,
+                on_tool_result=_persist_tool_result,
+                on_approval_required=_persist_pending_approval,
+            )
+        else:  # 默认单 Agent 原生 ReAct 模式
+            event_stream = run_agent_loop(
+                messages=history,  # 传入从数据库还原的多轮上下文
+                registry=app_state.registry,  # 传入工具注册表
+                tool_ctx=tool_ctx,  # 传入仓库上下文
+                cfg=settings,  # 传入全局配置
+                client=app_state.llm_client,  # 传入测试客户端或 None
+                planning_mode=req.planning_mode,  # 传入前端规划模式开关
+                memory_context=memory_context,  # 注入 M4 长期记忆
+                on_assistant_step=_persist_assistant_step,  # 绑定助手落库回调
+                on_tool_result=_persist_tool_result,  # 绑定工具结果落库回调
+                on_approval_required=_persist_pending_approval,  # 绑定 M3 HITL 审批挂起落库回调
+            )
+
+        async for evt in event_stream:  # 逐帧封装并推向浏览器
+            if evt["event"] == "done" and evt["data"].get("interrupted"):  # 记录是否挂起中断
+                interrupted = True
             yield format_sse(evt["event"], evt["data"])  # 序列化并立即发送给浏览器
+
+        # 5. 本轮完整结束后自动提炼长期记忆（测试命令、代码修改经验与用户约定），沉淀供后续新会话召回
+        if settings.long_term_memory_enabled and not interrupted:  # 非挂起态执行自动提炼
+            latest_messages = chat_service.load_llm_messages(req.session_id)  # 读取最新落库轨迹
+            memory_manager.extract_from_turn(
+                repo_root,
+                session_id=req.session_id,
+                user_message=req.message,
+                turn_messages=latest_messages,
+            )
 
     return StreamingResponse(  # 返回标准 SSE 流式响应对象
         event_generator(),  # 绑定异步事件流生成器

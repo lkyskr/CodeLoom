@@ -17,6 +17,10 @@ class ChatRequest(BaseModel):
         default=False,  # 默认关闭（由模型按复杂度自主决定）
         description="是否开启规划模式（强制先调用 update_plan 拆解步骤再逐步执行）",  # 字段说明
     )
+    execution_mode: Literal["single", "multi_agent"] = Field(  # M4 执行模式：单 Agent ReAct 或 Planner->Coder->Reviewer 多智能体
+        default="single",  # 默认单 Agent 模式
+        description="执行编排模式：single（单 Agent）或 multi_agent（Planner → Coder → Reviewer）",  # 字段说明
+    )
 
 
 class CreateSessionRequest(BaseModel):
