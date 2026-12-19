@@ -24,7 +24,7 @@ class Settings(BaseSettings):
 
     # ===== Agent 核心运行参数 =====
     default_repo_path: str = "."  # 默认分析的目标代码仓库路径（相对项目根目录或绝对路径）
-    max_agent_steps: int = 12  # 单次对话允许的最大 ReAct 推理步数上限，防止死循环
+    max_agent_steps: int = 25  # 单次对话允许的最大 ReAct 推理步数上限（配合优雅收敛与重复拦截防死循环）
     max_tool_output_chars: int = 8000  # 单次工具输出允许的最大字符数，超出将做首尾截断
 
     # ===== 企业级关系型数据库配置（SQLAlchemy 2.0，无缝兼容 MySQL / PostgreSQL / SQLite） =====
