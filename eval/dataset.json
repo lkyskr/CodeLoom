@@ -1,0 +1,228 @@
+{
+  "version": "1.0",
+  "description": "CodeLoom M5 标准化评测数据集：10 条代码库问答用例（测 RAG Hit Rate / MRR）+ 10 条带单测 Bug 修复用例（测 Pass@1）",
+  "qa_cases": [
+    {
+      "id": "qa_01",
+      "query": "原生流式 ReAct 执行循环 run_agent_loop 如何拼接 tool_calls 并处理最大步数优雅收敛",
+      "expected_files": ["backend/agent/loop.py"],
+      "expected_symbols": ["run_agent_loop"]
+    },
+    {
+      "id": "qa_02",
+      "query": "ToolRegistry 如何通过 Pydantic 生成 OpenAI JSON Schema 并做审批预检 prepare_approval_preview",
+      "expected_files": ["backend/tools/registry.py"],
+      "expected_symbols": ["ToolRegistry", "prepare_approval_preview"]
+    },
+    {
+      "id": "qa_03",
+      "query": "Python AST 语法树切分与 Markdown 标题层级切分 chunk_file 如何保留精确行号",
+      "expected_files": ["backend/rag/chunker.py"],
+      "expected_symbols": ["chunk_file", "_chunk_python_ast"]
+    },
+    {
+      "id": "qa_04",
+      "query": "Qdrant 向量库如何基于文件 SHA-256 Hash 实现增量更新 index_repository 跳过未改动文件",
+      "expected_files": ["backend/rag/indexer.py"],
+      "expected_symbols": ["CodebaseIndexer", "index_repository"]
+    },
+    {
+      "id": "qa_05",
+      "query": "混合检索引擎 HybridRetriever 如何做 Qdrant 向量与 BM25 的 RRF 融合与 Rerank 精排",
+      "expected_files": ["backend/rag/retriever.py"],
+      "expected_symbols": ["HybridRetriever", "_rrf_fuse"]
+    },
+    {
+      "id": "qa_06",
+      "query": "edit_file 工具如何做精确文本替换并生成 Unified Diff 预览 _compute_edit_result",
+      "expected_files": ["backend/tools/fs_tools.py"],
+      "expected_symbols": ["_compute_edit_result", "_preview_edit_file"]
+    },
+    {
+      "id": "qa_07",
+      "query": "受控终端工具 run_shell 如何通过高危命令黑名单 check_command_safety 拦截危险操作",
+      "expected_files": ["backend/tools/shell_tool.py"],
+      "expected_symbols": ["check_command_safety", "register_shell_tools"]
+    },
+    {
+      "id": "qa_08",
+      "query": "上下文工程 ContextCompactor 如何在压缩历史对话时保护 assistant tool_calls 配对合法",
+      "expected_files": ["backend/agent/context.py"],
+      "expected_symbols": ["ContextCompactor", "compact_if_needed"]
+    },
+    {
+      "id": "qa_09",
+      "query": "跨会话长期记忆 LongTermMemoryManager 如何自动提炼测试命令并在新会话召回 recall_memories",
+      "expected_files": ["backend/memory/long_term.py"],
+      "expected_symbols": ["LongTermMemoryManager", "recall_memories"]
+    },
+    {
+      "id": "qa_10",
+      "query": "标准 stdio MCP 客户端 StdioMCPClient 与 MCPManager 如何动态发现并挂载外部工具",
+      "expected_files": ["backend/tools/mcp_client.py"],
+      "expected_symbols": ["StdioMCPClient", "MCPManager"]
+    }
+  ],
+  "bugfix_cases": [
+    {
+      "id": "bug_01",
+      "title": "两数相加误写成减法",
+      "prompt": "修复 calc.py 中 add 函数的计算错误并确保 pytest 通过。",
+      "buggy_files": {
+        "calc.py": "def add(a: int, b: int) -> int:\n    return a - b\n"
+      },
+      "test_files": {
+        "test_calc.py": "from calc import add\n\ndef test_add():\n    assert add(3, 5) == 8\n    assert add(-1, 4) == 3\n"
+      },
+      "reference_patch": {
+        "path": "calc.py",
+        "old_text": "return a - b",
+        "new_text": "return a + b"
+      }
+    },
+    {
+      "id": "bug_02",
+      "title": "安全除法未处理除零异常",
+      "prompt": "修复 math_utils.py 中 safe_divide 除数为 0 时崩溃的问题，约定除数为 0 返回 0.0。",
+      "buggy_files": {
+        "math_utils.py": "def safe_divide(a: float, b: float) -> float:\n    return a / b\n"
+      },
+      "test_files": {
+        "test_math_utils.py": "from math_utils import safe_divide\n\ndef test_safe_divide():\n    assert safe_divide(10, 2) == 5.0\n    assert safe_divide(10, 0) == 0.0\n"
+      },
+      "reference_patch": {
+        "path": "math_utils.py",
+        "old_text": "    return a / b",
+        "new_text": "    if b == 0:\n        return 0.0\n    return a / b"
+      }
+    },
+    {
+      "id": "bug_03",
+      "title": "分页切片偏移量 off-by-one 错误",
+      "prompt": "修复 pagination.py 中 paginate 的 1-based 页码切片越界偏差。",
+      "buggy_files": {
+        "pagination.py": "def paginate(items: list, page: int, size: int) -> list:\n    start = page * size\n    return items[start : start + size]\n"
+      },
+      "test_files": {
+        "test_pagination.py": "from pagination import paginate\n\ndef test_paginate():\n    data = [1, 2, 3, 4, 5]\n    assert paginate(data, 1, 2) == [1, 2]\n    assert paginate(data, 2, 2) == [3, 4]\n"
+      },
+      "reference_patch": {
+        "path": "pagination.py",
+        "old_text": "    start = page * size",
+        "new_text": "    start = max(0, page - 1) * size"
+      }
+    },
+    {
+      "id": "bug_04",
+      "title": "VIP 折扣阈值判断少等于号",
+      "prompt": "修复 pricing.py 中 VIP 等级达到 3 级及以上应享 8 折的边界 Bug。",
+      "buggy_files": {
+        "pricing.py": "def final_price(amount: float, vip_level: int) -> float:\n    rate = 0.8 if vip_level > 3 else 1.0\n    return round(amount * rate, 2)\n"
+      },
+      "test_files": {
+        "test_pricing.py": "from pricing import final_price\n\ndef test_final_price():\n    assert final_price(100.0, 3) == 80.0\n    assert final_price(100.0, 2) == 100.0\n"
+      },
+      "reference_patch": {
+        "path": "pricing.py",
+        "old_text": "rate = 0.8 if vip_level > 3 else 1.0",
+        "new_text": "rate = 0.8 if vip_level >= 3 else 1.0"
+      }
+    },
+    {
+      "id": "bug_05",
+      "title": "列表去重破坏了原始顺序",
+      "prompt": "修复 dedup.py 中 unique_keep_order，要求去重同时严格保持首次出现顺序。",
+      "buggy_files": {
+        "dedup.py": "def unique_keep_order(items: list) -> list:\n    return sorted(set(items))\n"
+      },
+      "test_files": {
+        "test_dedup.py": "from dedup import unique_keep_order\n\ndef test_unique():\n    assert unique_keep_order(['b', 'a', 'b', 'c', 'a']) == ['b', 'a', 'c']\n"
+      },
+      "reference_patch": {
+        "path": "dedup.py",
+        "old_text": "    return sorted(set(items))",
+        "new_text": "    return list(dict.fromkeys(items))"
+      }
+    },
+    {
+      "id": "bug_06",
+      "title": "回文检测未忽略大小写与空白",
+      "prompt": "修复 text_check.py 中 is_palindrome，忽略大小写与空格判断回文。",
+      "buggy_files": {
+        "text_check.py": "def is_palindrome(text: str) -> bool:\n    return text == text[::-1]\n"
+      },
+      "test_files": {
+        "test_text_check.py": "from text_check import is_palindrome\n\ndef test_palindrome():\n    assert is_palindrome('Race car') is True\n    assert is_palindrome('hello') is False\n"
+      },
+      "reference_patch": {
+        "path": "text_check.py",
+        "old_text": "    return text == text[::-1]",
+        "new_text": "    clean = ''.join(text.lower().split())\n    return clean == clean[::-1]"
+      }
+    },
+    {
+      "id": "bug_07",
+      "title": "空列表求平均值触发 ZeroDivisionError",
+      "prompt": "修复 stats.py 中 average，空列表时返回 0.0。",
+      "buggy_files": {
+        "stats.py": "def average(nums: list[float]) -> float:\n    return sum(nums) / len(nums)\n"
+      },
+      "test_files": {
+        "test_stats.py": "from stats import average\n\ndef test_average():\n    assert average([2, 4, 6]) == 4.0\n    assert average([]) == 0.0\n"
+      },
+      "reference_patch": {
+        "path": "stats.py",
+        "old_text": "    return sum(nums) / len(nums)",
+        "new_text": "    return sum(nums) / len(nums) if nums else 0.0"
+      }
+    },
+    {
+      "id": "bug_08",
+      "title": "字符串截断多加了省略号导致超长",
+      "prompt": "修复 trunc.py 中 clip，当文本长度 <= limit 时原样返回，超长时截断并保证总长等于 limit。",
+      "buggy_files": {
+        "trunc.py": "def clip(text: str, limit: int) -> str:\n    if len(text) <= limit:\n        return text\n    return text[:limit] + '...'\n"
+      },
+      "test_files": {
+        "test_trunc.py": "from trunc import clip\n\ndef test_clip():\n    assert clip('hello', 10) == 'hello'\n    assert clip('abcdefghij', 6) == 'abc...'\n"
+      },
+      "reference_patch": {
+        "path": "trunc.py",
+        "old_text": "    return text[:limit] + '...'",
+        "new_text": "    return text[: max(0, limit - 3)] + '...'"
+      }
+    },
+    {
+      "id": "bug_09",
+      "title": "配置合并误覆盖原字典对象",
+      "prompt": "修复 config_merge.py 中 merge_defaults，不要原地修改传入的 defaults 字典。",
+      "buggy_files": {
+        "config_merge.py": "def merge_defaults(defaults: dict, override: dict) -> dict:\n    defaults.update(override)\n    return defaults\n"
+      },
+      "test_files": {
+        "test_config_merge.py": "from config_merge import merge_defaults\n\ndef test_merge():\n    base = {'a': 1, 'b': 2}\n    res = merge_defaults(base, {'b': 9})\n    assert res == {'a': 1, 'b': 9}\n    assert base == {'a': 1, 'b': 2}\n"
+      },
+      "reference_patch": {
+        "path": "config_merge.py",
+        "old_text": "    defaults.update(override)\n    return defaults",
+        "new_text": "    merged = dict(defaults)\n    merged.update(override)\n    return merged"
+      }
+    },
+    {
+      "id": "bug_10",
+      "title": "阶乘函数缺少 0! = 1 基准分支",
+      "prompt": "修复 fact.py 中 factorial，使 factorial(0) == 1 且 factorial(5) == 120。",
+      "buggy_files": {
+        "fact.py": "def factorial(n: int) -> int:\n    if n == 1:\n        return 1\n    return n * factorial(n - 1)\n"
+      },
+      "test_files": {
+        "test_fact.py": "from fact import factorial\n\ndef test_factorial():\n    assert factorial(0) == 1\n    assert factorial(5) == 120\n"
+      },
+      "reference_patch": {
+        "path": "fact.py",
+        "old_text": "    if n == 1:",
+        "new_text": "    if n <= 1:"
+      }
+    }
+  ]
+}
