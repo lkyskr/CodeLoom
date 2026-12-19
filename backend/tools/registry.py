@@ -36,7 +36,8 @@ class ToolSpec:
     description: str  # 面向大模型的工具功能描述
     args_model: Type[BaseModel]  # 描述并校验入参的 Pydantic 模型类
     func: Callable[..., Any]  # 实际执行业务逻辑的函数对象
-    requires_approval: bool = False  # 高危工具审批开关（M1 只读工具默认 False）
+    requires_approval: bool = False  # 高危工具审批开关（M3 写文件/终端执行为 True）
+    preview_func: Callable[..., dict[str, Any]] | None = None  # 可选审批前预览函数（如生成 Unified Diff）
 
     def to_openai_schema(self) -> dict[str, Any]:
         """将当前工具定义转换为 OpenAI 标准的 tools function schema 字典。"""
@@ -66,6 +67,7 @@ class ToolRegistry:
         args_model: Type[BaseModel],  # 入参校验 Pydantic 模型
         *,
         requires_approval: bool = False,  # 是否需要人工审批
+        preview_func: Callable[..., dict[str, Any]] | None = None,  # 可选审批预览生成器
     ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         """返回工具注册装饰器；被装饰函数签名为 `fn(args: ArgsModel, ctx: ToolContext) -> str`。"""
 
@@ -79,6 +81,7 @@ class ToolRegistry:
                 args_model=args_model,  # 入参模型
                 func=func,  # 处理函数
                 requires_approval=requires_approval,  # 审批标记
+                preview_func=preview_func,  # 审批预览回调
             )
             return func  # 原样返回被装饰函数，不影响外部直接调用
 
@@ -96,6 +99,51 @@ class ToolRegistry:
         """导出所有已注册工具的 OpenAI Function Calling Schema 列表。"""
         return [spec.to_openai_schema() for spec in self._tools.values()]  # 逐一转换并收集
 
+    def _parse_and_validate(
+        self,
+        spec: ToolSpec,  # 目标工具规格
+        raw_arguments: str | dict[str, Any],  # 原始入参（JSON 字符串或字典）
+    ) -> tuple[bool, BaseModel | str]:
+        """统一执行 JSON 反序列化与 Pydantic 入参校验，失败返回可读报错文本。"""
+        if isinstance(raw_arguments, str):  # 大模型流式返回的参数通常是 JSON 字符串
+            raw_text = raw_arguments.strip() or "{}"  # 空字符串视为空对象 {}
+            try:  # 尝试解析 JSON
+                parsed_dict = json.loads(raw_text)  # 反序列化为字典
+            except json.JSONDecodeError as exc:  # 捕获 JSON 语法错误（如模型截断输出）
+                return False, f"错误：工具 `{spec.name}` 参数不是合法 JSON：{exc}"  # 返回错误文本供模型修正
+        elif isinstance(raw_arguments, dict):  # 兼容直接传入字典的调用场景（如单元测试）
+            parsed_dict = raw_arguments  # 直接使用该字典
+        else:  # 兜底处理不支持的参数类型
+            return False, f"错误：工具 `{spec.name}` 参数类型不支持：{type(raw_arguments).__name__}"  # 返回类型错误
+
+        try:  # 使用 Pydantic 对参数进行强类型与范围校验
+            validated_args = spec.args_model.model_validate(parsed_dict)  # 生成强类型入参实例
+            return True, validated_args  # 校验通过
+        except ValidationError as exc:  # 捕获缺参、类型错、越界等校验错误
+            return False, f"错误：工具 `{spec.name}` 参数校验失败，请修正后重试：\n{exc}"  # 把详细字段错误回传给模型
+
+    def prepare_approval_preview(
+        self,
+        name: str,  # 工具名称
+        raw_arguments: str | dict[str, Any],  # 原始入参
+        ctx: ToolContext,  # 运行时上下文
+    ) -> tuple[bool, dict[str, Any] | str]:
+        """在触发 HITL 人工审批前先校验参数并生成预览（如 Unified Diff 或待执行命令），失败时直接回传报错让模型自纠。"""
+        spec = self._tools.get(name)  # 查找工具规格
+        if spec is None:  # 拦截不存在工具
+            available = ", ".join(self._tools.keys())  # 拼接可用工具清单
+            return False, f"错误：未找到名为 `{name}` 的工具。可用工具：{available}"  # 回传错误
+        ok, validated = self._parse_and_validate(spec, raw_arguments)  # 先做参数校验
+        if not ok:  # 参数不合法则直接报错给模型修正，不打扰人工审批
+            return False, str(validated)  # 返回参数校验错误
+        if spec.preview_func is None:  # 未定义专用预览函数时返回通用入参预览
+            return True, {"kind": "generic", "tool_name": name, "arguments": validated.model_dump()}  # 通用预览
+        try:  # 调用工具专属预览生成器（同时校验路径安全、old_text 存在性或高危命令黑名单）
+            preview = spec.preview_func(validated, ctx)  # 生成预览字典
+            return True, preview  # 返回结构化预览
+        except Exception as exc:  # 预览预检不通过（如 old_text 未命中、命中高危黑名单）直接回传模型自纠
+            return False, f"工具 `{name}` 预检未通过：{exc}"  # 返回清晰预检报错
+
     async def execute(
         self,
         name: str,  # 模型请求调用的工具名
@@ -108,27 +156,13 @@ class ToolRegistry:
             available = ", ".join(self._tools.keys())  # 拼接当前真实可用工具清单
             return False, f"错误：未找到名为 `{name}` 的工具。可用工具：{available}"  # 回传错误提示让模型自纠
 
-        # 第 1 步：将 JSON 字符串解析为 Python 字典
-        if isinstance(raw_arguments, str):  # 大模型流式返回的参数通常是 JSON 字符串
-            raw_text = raw_arguments.strip() or "{}"  # 空字符串视为空对象 {}
-            try:  # 尝试解析 JSON
-                parsed_dict = json.loads(raw_text)  # 反序列化为字典
-            except json.JSONDecodeError as exc:  # 捕获 JSON 语法错误（如模型截断输出）
-                return False, f"错误：工具 `{name}` 参数不是合法 JSON：{exc}"  # 返回错误文本供模型修正
-        elif isinstance(raw_arguments, dict):  # 兼容直接传入字典的调用场景（如单元测试）
-            parsed_dict = raw_arguments  # 直接使用该字典
-        else:  # 兜底处理不支持的参数类型
-            return False, f"错误：工具 `{name}` 参数类型不支持：{type(raw_arguments).__name__}"  # 返回类型错误
+        ok, validated = self._parse_and_validate(spec, raw_arguments)  # 解析并校验入参
+        if not ok:  # 校验失败直接回传错误
+            return False, str(validated)  # 返回错误文本
 
-        # 第 2 步：使用 Pydantic 对参数进行强类型与范围校验
-        try:  # 执行模型校验
-            validated_args = spec.args_model.model_validate(parsed_dict)  # 生成强类型入参实例
-        except ValidationError as exc:  # 捕获缺参、类型错、越界等校验错误
-            return False, f"错误：工具 `{name}` 参数校验失败，请修正后重试：\n{exc}"  # 把详细字段错误回传给模型
-
-        # 第 3 步：调用具体工具函数（统一兼容同步与异步工具）
+        # 调用具体工具函数（统一兼容同步与异步工具）
         try:  # 保护执行过程，避免单次异常导致整个对话崩溃
-            result = spec.func(validated_args, ctx)  # 调用工具函数
+            result = spec.func(validated, ctx)  # 调用工具函数
             if inspect.isawaitable(result):  # 如果是异步函数（返回协程）
                 result = await result  # 等待异步结果完成
             output = (  # 将返回值规范化为字符串

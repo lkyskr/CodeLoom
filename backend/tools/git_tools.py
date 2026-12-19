@@ -23,6 +23,13 @@ class GitLogArgs(BaseModel):
     )
 
 
+class GitDiffArgs(BaseModel):
+    """git_diff 工具的入参定义模型。"""
+
+    path: str | None = Field(default=None, description="可选：仅查看指定文件或目录的差异（相对仓库根目录）")  # 过滤路径
+    staged: bool = Field(default=False, description="是否查看暂存区（--cached）差异，默认 False 查看工作区")  # 暂存区开关
+
+
 def register_git_tools(registry: ToolRegistry) -> None:
     """将 Git 只读工具注册到指定的 ToolRegistry。"""
 
@@ -74,3 +81,48 @@ def register_git_tools(registry: ToolRegistry) -> None:
         if not output:  # 正常退出但结果为空
             return "当前仓库暂无匹配的 Git 提交记录。"  # 返回空记录说明
         return f"最近 Git 提交记录（limit={args.limit}）：\n{output}"  # 返回格式化日志
+
+    @registry.register(
+        name="git_diff",  # 工具名称
+        description="查看代码仓库当前工作区或暂存区的 Git 差异（Unified Diff），用于核对修改内容与排查回归。",  # 功能描述
+        args_model=GitDiffArgs,  # 入参模型
+    )
+    def git_diff(args: GitDiffArgs, ctx: ToolContext) -> str:
+        """执行 git diff 命令并返回工作区或暂存区的差异文本。"""
+        root = ctx.repo_root.resolve()  # 解析目标仓库绝对路径
+        cmd = [  # 组装安全参数列表
+            "git",
+            "-c",
+            f"safe.directory={root.as_posix()}",
+            "diff",
+        ]
+        if args.staged:  # 查看已暂存改动
+            cmd.append("--cached")  # 添加 --cached 选项
+        if args.path:  # 按路径过滤差异
+            target = resolve_safe_path(root, args.path)  # 安全校验路径在仓库内
+            rel_path = target.relative_to(root).as_posix()  # 转为相对路径
+            cmd.extend(["--", rel_path])  # 附加路径参数
+
+        try:  # 安全调用 git diff
+            completed = subprocess.run(
+                cmd,
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                check=False,
+            )
+        except FileNotFoundError:  # 未安装 git
+            return "错误：当前系统未安装 git 或 git 不在 PATH 中。"
+        except subprocess.TimeoutExpired:  # 执行超时
+            return "错误：执行 git diff 超时（>10s）。"
+
+        if completed.returncode != 0:  # 处理异常退出码
+            err = completed.stderr.strip() or completed.stdout.strip()  # 提取错误详情
+            return f"git diff 执行失败：{err}"  # 回传错误
+        output = completed.stdout.strip()  # 清理空白
+        if not output:  # 无变更
+            return "当前没有未提交的 Git 差异。"  # 返回空差异说明
+        return f"Git Diff 结果：\n```diff\n{output}\n```"  # 返回格式化 Diff

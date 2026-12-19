@@ -6,6 +6,7 @@
 
 from __future__ import annotations  # 启用延迟类型注解解析
 
+import difflib  # 导入标准库 difflib 生成标准 Unified Diff 预览
 import fnmatch  # 导入通配符匹配工具（用于 file_glob 过滤，如 '*.py'）
 import os  # 导入 os 模块用于遍历目录树
 import re  # 导入正则表达式模块用于代码检索
@@ -16,6 +17,75 @@ from pydantic import BaseModel, Field  # 导入 Pydantic 入参校验模型与�
 
 from backend.tools.registry import ToolContext, ToolRegistry  # 导入工具上下文与注册表
 from backend.utils import IGNORED_DIRS, is_binary_file, resolve_safe_path  # 导入公共路径安全与文件工具
+
+
+class EditFileArgs(BaseModel):
+    """edit_file 工具的入参定义模型（支持精确文本块替换与可选新建文件）。"""
+
+    path: str = Field(..., min_length=1, description="相对于仓库根目录的目标文件路径，例如 'backend/main.py'")  # 目标文件路径
+    old_text: str = Field(default="", description="文件中待替换的原始精确文本块（新建文件时留空）")  # 待替换原文
+    new_text: str = Field(..., description="替换后的新文本内容（删除片段时可传空字符串）")  # 替换新文本
+    create_if_missing: bool = Field(default=False, description="当文件不存在时是否允许创建新文件，默认 False")  # 允许新建标志
+
+
+def _compute_edit_result(args: EditFileArgs, ctx: ToolContext) -> tuple[Path, str, str, str, int, int]:
+    """校验路径与文本匹配唯一性，计算替换后的完整内容与标准 Unified Diff。"""
+    target = resolve_safe_path(ctx.repo_root, args.path)  # 安全校验路径在目标仓库内（拦截路径穿越）
+    root = ctx.repo_root.resolve()  # 规范化仓库根目录
+    rel_path = target.relative_to(root).as_posix()  # 统一 POSIX 相对路径
+
+    if not target.exists():  # 文件不存在时的分支处理
+        if not args.create_if_missing:  # 未开启新建开关时明确报错
+            raise ValueError(f"目标文件 `{rel_path}` 不存在；如需新建请设置 create_if_missing=true。")  # 抛出预检错误
+        old_content = ""  # 旧内容为空
+        new_content = args.new_text  # 新内容即传入文本
+    else:  # 文件已存在，校验非目录、非二进制并做精确块匹配
+        if target.is_dir():  # 禁止对目录执行写操作
+            raise ValueError(f"路径 `{rel_path}` 是目录，不能作为文件修改。")  # 抛出错误
+        if is_binary_file(target):  # 禁止修改二进制文件
+            raise ValueError(f"文件 `{rel_path}` 是二进制文件，不支持文本替换。")  # 抛出错误
+        old_content = target.read_text(encoding="utf-8", errors="replace")  # 读取原文件全文
+        if not args.old_text:  # 已存在文件不允许空 old_text 静默整文件覆盖
+            raise ValueError("修改已有文件时必须提供精确的 `old_text` 待替换文本块。")  # 抛出错误
+        hit_count = old_content.count(args.old_text)  # 统计精确匹配次数
+        if hit_count == 0:  # 未找到匹配文本
+            raise ValueError(
+                f"在 `{rel_path}` 中未找到指定的 `old_text`，请先用 `read_file` 核对精确缩进与上下文后重试。"
+            )  # 提示模型重读修正
+        if hit_count > 1:  # 匹配多处存在歧义，拒绝盲目替换
+            raise ValueError(
+                f"`old_text` 在 `{rel_path}` 中出现了 {hit_count} 次，请补充更多前后上下文行使其唯一匹配。"
+            )  # 提示模型缩小范围
+        new_content = old_content.replace(args.old_text, args.new_text, 1)  # 执行唯一精确替换
+
+    old_lines = old_content.splitlines(keepends=True)  # 旧内容按行保留换行符
+    new_lines = new_content.splitlines(keepends=True)  # 新内容按行保留换行符
+    diff_lines = list(  # 生成标准 Unified Diff
+        difflib.unified_diff(
+            old_lines,
+            new_lines,
+            fromfile=f"a/{rel_path}",
+            tofile=f"b/{rel_path}",
+            n=3,
+        )
+    )
+    diff_text = "".join(diff_lines).strip() or "（文件内容无变化）"  # 拼合 Diff 文本
+    added = sum(1 for ln in diff_lines if ln.startswith("+") and not ln.startswith("+++"))  # 统计新增行数
+    removed = sum(1 for ln in diff_lines if ln.startswith("-") and not ln.startswith("---"))  # 统计删除行数
+    return target, rel_path, new_content, diff_text, added, removed  # 返回全部计算结果
+
+
+def _preview_edit_file(args: EditFileArgs, ctx: ToolContext) -> dict[str, object]:
+    """为 HITL 人工审批面板生成 `edit_file` 的 Unified Diff 预览字典。"""
+    _, rel_path, _, diff_text, added, removed = _compute_edit_result(args, ctx)  # 复用同一预检与 Diff 逻辑
+    return {  # 返回前端审批面板直接渲染的 Diff 结构
+        "kind": "diff",  # 预览类型：代码差异
+        "file_path": rel_path,  # 目标相对路径
+        "diff": diff_text,  # Unified Diff 原文
+        "added_lines": added,  # 新增行数
+        "removed_lines": removed,  # 删除行数
+        "create_if_missing": args.create_if_missing,  # 是否新建文件
+    }
 
 
 class ListDirArgs(BaseModel):
@@ -207,3 +277,23 @@ def register_fs_tools(registry: ToolRegistry) -> None:
         suffix = "（已达上限，可能还有更多）" if truncated else ""  # 截断状态补充文案
         header = f"共找到 {len(matches)} 条匹配{suffix}："  # 汇总命中条数标题
         return header + "\n" + "\n".join(matches)  # 拼装结果返回
+
+    @registry.register(
+        name="edit_file",  # 工具名称
+        description=(
+            "安全修改仓库内指定文件：通过精确匹配 `old_text` 替换为 `new_text`（或创建新文件），"
+            "执行前会自动生成 Unified Diff 并挂起等待人工审批。"
+        ),
+        args_model=EditFileArgs,  # 入参校验模型
+        requires_approval=True,  # 高危写文件操作必须经过 HITL 人工审批
+        preview_func=_preview_edit_file,  # 审批前生成 Unified Diff 预览并预检合法性
+    )
+    def edit_file(args: EditFileArgs, ctx: ToolContext) -> str:
+        """经人工批准后将精确替换结果安全写入目标文件并返回生效 Diff 摘要。"""
+        target, rel_path, new_content, diff_text, added, removed = _compute_edit_result(args, ctx)  # 计算修改内容与 Diff
+        target.parent.mkdir(parents=True, exist_ok=True)  # 若为新建文件自动补齐父目录
+        target.write_text(new_content, encoding="utf-8")  # 以 UTF-8 写入修改后的完整内容
+        return (  # 返回清晰修改回执与生效 Diff
+            f"已成功修改文件 `{rel_path}`（+{added} 行 / -{removed} 行）：\n"
+            f"```diff\n{diff_text}\n```"
+        )
