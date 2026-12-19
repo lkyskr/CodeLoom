@@ -186,10 +186,10 @@ CodeLoom/
 - Agent 任务评测（Pass@1 通过率、平均步数、平均 Token 消耗、LLM-as-a-Judge）
 
 **任务清单**：
-- [ ] 实现 `observability/tracer.py`（或接入开源 Langfuse）：记录每次会话的完整 `trace_id` 与子步骤 Span
-- [ ] Web 右栏新增 Trace 观测视图：按步骤展示耗时条、Token 分布、工具输入输出详情
-- [ ] 在 `eval/dataset.json` 中整理 10 条代码库问答用例 + 10 个带单测的 Bug 修复用例
-- [ ] 编写 `eval/run_eval.py`：批量运行评测并输出对比报告（检索命中率、单测 Pass@1、平均步数、总费用）
+- [x] 实现 `observability/tracer.py`（或接入开源 Langfuse）：记录每次会话的完整 `trace_id` 与子步骤 Span
+- [x] Web 右栏新增 Trace 观测视图：按步骤展示耗时条、Token 分布、工具输入输出详情
+- [x] 在 `eval/dataset.json` 中整理 10 条代码库问答用例 + 10 个带单测的 Bug 修复用例
+- [x] 编写 `eval/run_eval.py`：批量运行评测并输出对比报告（检索命中率、单测 Pass@1、平均步数、总费用）
 
 **验收标准**：
 - 修改切分策略、Rerank 开关或 System Prompt 后，能够一键跑完 `run_eval.py` 并通过指标对比明确判断改动是正优化还是负优化。
