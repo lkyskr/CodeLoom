@@ -50,10 +50,11 @@ async def run_agent_loop(
     else:  # 首位已是 system 消息
         messages[0]["content"] = system_prompt  # 刷新仓库路径等上下文信息
 
-    # 初始化本次对话的起始时间、Token 消耗累计字典与工具调用计数
+    # 初始化本次对话的起始时间、Token 消耗累计字典、工具调用计数与重复调用记录集合
     loop_started_at = time.perf_counter()  # 记录整轮对话开始时间，用于计算总思考执行时长
     total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}  # 整轮累计 Token 统计
     total_tool_calls = 0  # 工具调用总次数
+    executed_call_sigs: set[tuple[str, str]] = set()  # 记录本轮已执行过的 `(工具名, 规范化参数)` 防止重复空转
 
     # 进入核心 ReAct 推理循环，受 max_agent_steps 上限保护防止死循环
     for step in range(1, cfg.max_agent_steps + 1):  # 步数从 1 开始计数
@@ -205,11 +206,13 @@ async def run_agent_loop(
             )
 
         # 依次执行每个工具，并将观察结果（Observation）回填到 messages 且实时落库
-        for tc in ordered_tool_calls:  # 遍历本轮所有工具调用
+        remaining_steps = cfg.max_agent_steps - step  # 计算本步完成后剩余的可用推理步数
+        for tc_idx, tc in enumerate(ordered_tool_calls):  # 遍历本轮所有工具调用
             total_tool_calls += 1  # 工具总调用计数加 1
             call_id = tc["id"]  # 当前调用 ID
             tool_name = tc["function"]["name"]  # 目标工具名称
             raw_args = tc["function"]["arguments"]  # 原始 JSON 参数字符串
+            call_sig = (tool_name, raw_args.strip())  # 构造调用签名用于检测重复调用
 
             yield {  # 推送工具开始事件，前端立即渲染“执行中”条目
                 "event": "tool_start",  # 事件类型：工具开始执行
@@ -222,8 +225,26 @@ async def run_agent_loop(
             }
 
             t0 = time.perf_counter()  # 记录工具开始执行时间戳
-            ok, output = await registry.execute(tool_name, raw_args, tool_ctx)  # 经由注册表校验并安全执行工具
+            if call_sig in executed_call_sigs:  # 拦截本轮已执行过的完全相同工具调用，避免死循环浪费 Token
+                ok = True  # 返回友好提示而非异常
+                output = (  # 引导模型直接复用前文已有结果并收敛作答
+                    f"提示：本轮对话已使用完全相同的参数调用过 `{tool_name}`，"
+                    "为节省上下文不再重复返回相同内容，请直接复用前文结果并尽快总结回答。"
+                )
+            else:  # 首次调用该参数组合，正常执行并登记签名
+                ok, output = await registry.execute(tool_name, raw_args, tool_ctx)  # 经由注册表校验并安全执行工具
+                if ok:  # 仅对成功执行的结果登记去重签名（报错允许修正后重试）
+                    executed_call_sigs.add(call_sig)  # 写入去重集合
             duration_ms = round((time.perf_counter() - t0) * 1000, 1)  # 计算执行耗时（毫秒，保留 1 位小数）
+
+            # 步数预算软提醒：当剩余步数 <= 2 且为本步最后一条工具结果时，提醒模型尽快收敛作答
+            is_last_tool_in_step = tc_idx == len(ordered_tool_calls) - 1  # 是否为本步最后一条工具调用
+            if 1 <= remaining_steps <= 2 and is_last_tool_in_step:  # 临近上限时注入轻量提示
+                output = (
+                    f"{output}\n\n"
+                    f"[系统提示：当前已完成第 {step}/{cfg.max_agent_steps} 步推理，剩余 {remaining_steps} 步。"
+                    "请停止无必要的全量文件遍历，基于已获取的证据尽快整理并输出最终回答。]"
+                )
 
             yield {  # 推送工具结束事件，前端更新状态、耗时与返回结果
                 "event": "tool_end",  # 事件类型：工具执行结束
@@ -256,19 +277,111 @@ async def run_agent_loop(
                     duration_ms=duration_ms,  # 耗时毫秒
                 )
 
-    # 若循环完整跑完 max_agent_steps 仍未收敛，主动触发熔断保护
-    yield {  # 推送步数超限提示事件
-        "event": "error",  # 事件类型：错误
-        "data": {  # 错误信息
-            "message": f"已达到最大推理步数上限（{cfg.max_agent_steps} 步），为避免死循环已主动停止。",
+    # 若循环完整跑完 max_agent_steps 仍未收敛：执行一次禁用工具的「优雅收敛总结」，保留全部调研成果
+    yield {  # 通知前端进入最终总结阶段
+        "event": "status",  # 事件类型：状态更新
+        "data": {  # 状态载荷
+            "step": cfg.max_agent_steps,  # 步号保持上限值
+            "max_steps": cfg.max_agent_steps,  # 最大步数
+            "message": "已达最大工具探索步数，正在基于已收集证据生成最终总结...",  # 友好状态提示
         },
     }
-    yield {  # 推送结束事件让前端恢复输入态
+
+    # 构造仅用于最终总结的临时消息副本（注入收敛指令，不污染历史主消息结构）
+    wrap_up_messages = list(messages) + [  # 在末尾追加强制总结引导
+        {
+            "role": "user",  # 以指令形式要求立即收敛
+            "content": (
+                f"你已达到最大工具调用步数上限（{cfg.max_agent_steps} 步），当前已禁用工具调用。"
+                "请立即基于前文已经获取到的全部代码与提交证据，用清晰结构化的中文给出最终回答，"
+                "保留准确的 `[文件路径:起止行号]` 引用；若有尚未完全核实的部分请在末尾简要说明。"
+            ),
+        }
+    ]
+    wrap_text_parts: list[str] = []  # 收集最终总结正文分片
+    wrap_reasoning_parts: list[str] = []  # 收集最终总结思维链分片
+    wrap_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}  # 总结步 Token 统计
+
+    try:  # 发起禁用工具（tools=None）的流式总结请求
+        wrap_stream = await llm.chat.completions.create(  # 调用最终总结补全
+            model=cfg.llm_model,  # 模型名称
+            messages=wrap_up_messages,  # 含全部前文 Observation 的上下文
+            tools=None,  # 强制禁用工具调用，确保本轮必出最终文本回答
+            temperature=cfg.llm_temperature,  # 采样温度
+            stream=True,  # 开启流式推送
+        )
+        async for chunk in wrap_stream:  # 逐块消费总结流
+            usage = getattr(chunk, "usage", None)  # 读取 Token 统计
+            if usage is not None:  # 累加统计到单步与整轮
+                p_tok = getattr(usage, "prompt_tokens", 0) or 0  # 输入 Token
+                c_tok = getattr(usage, "completion_tokens", 0) or 0  # 输出 Token
+                t_tok = getattr(usage, "total_tokens", 0) or 0  # 总 Token
+                wrap_usage["prompt_tokens"] += p_tok  # 累加单步输入
+                wrap_usage["completion_tokens"] += c_tok  # 累加单步输出
+                wrap_usage["total_tokens"] += t_tok  # 累加单步总计
+                total_usage["prompt_tokens"] += p_tok  # 累加整轮输入
+                total_usage["completion_tokens"] += c_tok  # 累加整轮输出
+                total_usage["total_tokens"] += t_tok  # 累加整轮总计
+
+            choices = getattr(chunk, "choices", None)  # 读取候选列表
+            if not choices:  # 跳过纯 usage 尾帧
+                continue  # 继续
+            delta = choices[0].delta  # 取出增量对象
+
+            r_piece = getattr(delta, "reasoning_content", None)  # 读取思维链增量
+            if r_piece:  # 推送思维链
+                wrap_reasoning_parts.append(r_piece)  # 缓存
+                yield {"event": "reasoning", "data": {"content": r_piece, "step": cfg.max_agent_steps}}  # 推送
+
+            c_piece = getattr(delta, "content", None)  # 读取正文增量
+            if c_piece:  # 推送正文实现打字机输出
+                wrap_text_parts.append(c_piece)  # 缓存
+                yield {"event": "delta", "data": {"content": c_piece, "step": cfg.max_agent_steps}}  # 推送
+    except Exception as exc:  # 若最终总结调用也异常，再降级输出错误提示
+        yield {  # 推送兜底错误事件
+            "event": "error",  # 事件类型：错误
+            "data": {"message": f"已达最大步数上限（{cfg.max_agent_steps} 步），且最终总结失败：{type(exc).__name__}: {exc}"},
+        }
+        yield {  # 推送结束事件恢复前端交互
+            "event": "done",
+            "data": {
+                "steps": cfg.max_agent_steps,
+                "tool_calls": total_tool_calls,
+                "duration_s": round(time.perf_counter() - loop_started_at, 1),
+                "usage": total_usage,
+            },
+        }
+        return  # 结束生成器
+
+    final_wrap_text = "".join(wrap_text_parts).strip()  # 拼合最终总结正文
+    final_wrap_reasoning = "".join(wrap_reasoning_parts) or None  # 拼合思维链
+    elapsed_s = round(time.perf_counter() - loop_started_at, 1)  # 计算总耗时（秒）
+    if final_wrap_text:  # 成功产出总结时追加温和的步数收敛脚注并持久化
+        note = f"\n\n> 提示：本次调研已达单轮最大步数上限（{cfg.max_agent_steps} 步），以上结论已基于已读取的代码自动收敛总结。"  # 温和提示
+        yield {"event": "delta", "data": {"content": note, "step": cfg.max_agent_steps}}  # 流式追加脚注
+        full_final = final_wrap_text + note  # 合并完整正文用于落库
+        messages.append({"role": "assistant", "content": full_final})  # 写入上下文
+        if on_assistant_step is not None:  # 落库最终总结回复
+            on_assistant_step(
+                step=cfg.max_agent_steps,
+                content=full_final,
+                reasoning_content=final_wrap_reasoning,
+                tool_calls=None,
+                usage=wrap_usage,
+                elapsed_s=elapsed_s,
+            )
+    else:  # 极端情况未吐出任何正文时给出温和提示
+        yield {
+            "event": "error",
+            "data": {"message": f"已达到最大推理步数上限（{cfg.max_agent_steps} 步），未能生成有效总结，请缩小问题范围后重试。"},
+        }
+
+    yield {  # 推送完成事件及统计指标
         "event": "done",  # 事件类型：完成
         "data": {  # 最终统计信息
             "steps": cfg.max_agent_steps,  # 已执行步数
             "tool_calls": total_tool_calls,  # 工具调用总次数
-            "duration_s": round(time.perf_counter() - loop_started_at, 1),  # 总耗时（秒）
+            "duration_s": elapsed_s,  # 总耗时（秒）
             "usage": total_usage,  # Token 统计
         },
     }

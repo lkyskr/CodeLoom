@@ -370,3 +370,59 @@ def test_enterprise_session_persistence_and_dual_view_restore(tmp_path: Path) ->
         with app_v2.state.db_manager.session_scope() as db:  # 直查底层数据库确认软删除审计记录尚在
             raw_row = db.get(ChatSession, "sess-persist-1")  # 按主键读取原始行
             assert raw_row is not None and raw_row.status == "deleted"  # 审计数据完整保留
+
+
+def test_graceful_wrapup_on_max_steps_and_duplicate_guard(tmp_path: Path) -> None:
+    """测试达到最大步数上限时自动禁用工具优雅收敛总结，并验证重复工具调用拦截。"""
+    repo = _build_sample_repo(tmp_path)  # 构建临时仓库
+    registry = build_default_registry()  # 注册默认工具
+    ctx = ToolContext(repo_root=repo)  # 工具上下文
+    cfg = Settings(llm_api_key="test-key", llm_model="mock-model", max_agent_steps=2)  # 限制最大步数为 2
+
+    # 剧本：第 1 步调 list_dir，第 2 步故意用完全相同参数再调一次 list_dir（触发去重），第 3 次为优雅收敛禁用工具总结
+    fake_client = _FakeOpenAIClient(
+        scripted_turns=[
+            [_make_tool_chunk(index=0, call_id="c1", name="list_dir", arguments='{"path": "."}')],
+            [_make_tool_chunk(index=0, call_id="c2", name="list_dir", arguments='{"path": "."}')],
+            [_make_text_chunk("基于已扫描目录，仓库包含 `src/demo.py` 与 `README.md`。")],
+        ]
+    )
+
+    persisted_finals: list[str] = []  # 记录持久化回调收到的最终总结
+
+    def _on_assistant_step(**kwargs: Any) -> None:
+        """收集无 tool_calls 的最终总结落库记录。"""
+        if not kwargs.get("tool_calls") and kwargs.get("content"):  # 仅捕获最终回复
+            persisted_finals.append(kwargs["content"])  # 记录正文
+
+    async def _run() -> list[dict[str, Any]]:
+        """执行受限步数的 Agent Loop 并收集全部事件。"""
+        events: list[dict[str, Any]] = []  # 事件缓存
+        async for evt in run_agent_loop(
+            messages=[{"role": "user", "content": "仓库里有什么？"}],
+            registry=registry,
+            tool_ctx=ctx,
+            cfg=cfg,
+            client=fake_client,
+            on_assistant_step=_on_assistant_step,
+        ):
+            events.append(evt)  # 收集事件
+        return events  # 返回全部事件
+
+    events = asyncio.run(_run())  # 运行测试协程
+    event_types = [e["event"] for e in events]  # 提取事件类型序列
+    assert "error" not in event_types  # 不应抛红框 error 吞掉调研结果
+    assert "done" in event_types  # 正常触发完成事件
+
+    # 验证第 2 次重复 list_dir 被去重拦截
+    tool_ends = [e["data"] for e in events if e["event"] == "tool_end"]  # 提取全部工具结束事件
+    assert len(tool_ends) == 2  # 共执行 2 次工具调用
+    assert "已使用完全相同的参数调用过" in tool_ends[1]["output"]  # 第 2 次命中去重保护
+
+    # 验证第 3 次收敛总结调用强制传了 tools=None，且产出了完整中文总结与温和脚注
+    assert len(fake_client.completions.calls) == 3  # 2 步工具探索 + 1 步禁用工具收敛总结
+    assert fake_client.completions.calls[2]["tools"] is None  # 总结步强制禁用工具
+    final_delta = "".join(e["data"]["content"] for e in events if e["event"] == "delta")  # 拼合最终文本
+    assert "src/demo.py" in final_delta  # 包含核心结论
+    assert "自动收敛总结" in final_delta  # 包含温和提示脚注
+    assert len(persisted_finals) == 1 and "src/demo.py" in persisted_finals[0]  # 最终总结已正常落库
