@@ -263,7 +263,8 @@ def test_fastapi_sse_endpoint_integration(tmp_path: Path) -> None:
         assert health_data["status"] == "ok"  # 健康检查通过
         assert health_data["db_dialect"] == "sqlite"  # 确认当前内存测试方言
         cfg_data = client.get("/api/config").json()  # 请求配置接口
-        assert len(cfg_data["tools"]) == 4  # 确认返回 4 个已注册工具
+        registered_names = {t["name"] for t in cfg_data["tools"]}  # 提取全部已注册工具名称集合
+        assert {"list_dir", "read_file", "grep_search", "git_log"}.issubset(registered_names)  # 确认 4 个核心只读工具已注册
         assert cfg_data["db_dialect"] == "sqlite"  # 确认配置接口返回方言
 
         # 2. 验证 SSE 流式接口输出标准 event/data 帧

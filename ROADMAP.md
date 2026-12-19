@@ -120,11 +120,11 @@ CodeLoom/
 - Agentic RAG（模型自主改写 Query、组合语义检索与精确 grep）
 
 **任务清单**：
-- [ ] 实现 `rag/chunker.py`：集成 `tree-sitter` 对 Python/JS/TS 等代码按函数/类切分，Markdown 按标题切分，附带 `file_path`、`symbol_name`、`start_line`、`end_line`、`file_hash`
-- [ ] 实现 `rag/indexer.py`：接入 Embedding 模型，基于文件 Hash 实现增量写入/删除/更新至 Qdrant 服务（`http://127.0.0.1:6333`）
-- [ ] 实现 `rag/retriever.py`：实现 Qdrant 向量检索 + BM25 检索 → RRF 融合 → Rerank 精排
-- [ ] 实现 `rag/rag_tool.py`：封装 `search_codebase(query, path_prefix, top_k)` 工具注册给 Agent
-- [ ] Web 端新增知识库管理面板：支持指定仓库路径、一键全量/增量建库、展示索引进度与已索引文件数，回答中渲染引用片段卡片
+- [x] 实现 `rag/chunker.py`：集成 `tree-sitter` 对 Python/JS/TS 等代码按函数/类切分，Markdown 按标题切分，附带 `file_path`、`symbol_name`、`start_line`、`end_line`、`file_hash`
+- [x] 实现 `rag/indexer.py`：接入 Embedding 模型，基于文件 Hash 实现增量写入/删除/更新至 Qdrant 服务（`http://127.0.0.1:6333`）
+- [x] 实现 `rag/retriever.py`：实现 Qdrant 向量检索 + BM25 检索 → RRF 融合 → Rerank 精排
+- [x] 实现 `rag/rag_tool.py`：封装 `search_codebase(query, path_prefix, top_k)` 工具注册给 Agent
+- [x] Web 端新增知识库管理面板：支持指定仓库路径、一键全量/增量建库、展示索引进度与已索引文件数，回答中渲染引用片段卡片
 
 **验收标准**：
 - 修改仓库中单个文件后触发增量索引，仅重算该文件向量；提问模糊业务概念时，Agent 能召回正确代码块并在回答中标注 `[文件路径:起止行号]`。
