@@ -109,7 +109,7 @@ def _build_sample_repo(tmp_path: Path) -> Path:
                 "    return f'Hello, {name}!'",  # 第 3 行
                 "",  # 第 4 行
                 "if __name__ == '__main__':",  # 第 5 行
-                "    print(greet('zhc_agent'))",  # 第 6 行
+                "    print(greet('CodeLoom'))",  # 第 6 行
             ]
         ),
         encoding="utf-8",
@@ -175,12 +175,12 @@ def test_four_readonly_tools_and_path_guard(tmp_path: Path) -> None:
 
     # 4. 测试 grep_search 精确检索与文件名过滤
     ok, grep_out = asyncio.run(
-        registry.execute("grep_search", {"pattern": "zhc_agent", "file_glob": "*.py"}, ctx)
+        registry.execute("grep_search", {"pattern": "CodeLoom", "file_glob": "*.py"}, ctx)
     )
     assert ok  # 执行成功
     assert "src/app.py:6:" in grep_out  # 精确命中第 6 行
 
-    # 5. 测试 git_log 在当前真实 zhc_agent 仓库中可正常运行（无论有无提交都不会崩溃）
+    # 5. 测试 git_log 在当前真实 CodeLoom 仓库中可正常运行（无论有无提交都不会崩溃）
     real_ctx = ToolContext(repo_root=Path(__file__).resolve().parent.parent)  # 指向当前项目根目录
     ok_git, git_out = asyncio.run(registry.execute("git_log", {"limit": 5}, real_ctx))
     assert ok_git  # 工具本身平稳执行完毕

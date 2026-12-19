@@ -1,1 +1,1 @@
-"""zhc_agent backend package."""
+"""CodeLoom backend package."""

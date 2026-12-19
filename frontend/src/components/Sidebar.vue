@@ -97,7 +97,7 @@ function cancelRename() {
   <aside class="sidebar">
     <div class="brand">
       <div class="brand-title">
-        <span>zhc_agent</span>
+        <span>CodeLoom</span>
         <span class="milestone-tag">M1+DB</span>
       </div>
       <p class="brand-sub">代码库理解与修 Bug Web Agent</p>

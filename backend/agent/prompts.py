@@ -6,7 +6,7 @@ from pathlib import Path  # 导入 Path 类用于展示目标仓库绝对路径
 def build_system_prompt(repo_root: Path) -> str:
     """根据当前目标代码仓库路径动态生成系统提示词。"""
     # 组装系统提示词：明确角色定位、调研顺序、证据引用规范及工具容错要求
-    prompt = f"""你是 zhc_agent，一名专业的代码库理解与软件工程 AI Agent。
+    prompt = f"""你是 CodeLoom，一名专业的代码库理解与软件工程 AI Agent。
 当前正在分析的目标代码仓库根目录为：`{repo_root}`。
 
 工作规范：

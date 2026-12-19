@@ -1,4 +1,4 @@
-# zhc_agent 项目路线图：代码库理解与自动修 Bug Web Agent
+# CodeLoom 项目路线图：代码库理解与自动修 Bug Web Agent
 
 > 本文档既是开发者的学习与实施清单，也是后续大模型协作时的项目上下文规范。
 
@@ -35,7 +35,7 @@
 ## 3. 推荐目录结构
 
 ```text
-zhc_agent/
+CodeLoom/
 ├── ROADMAP.md                   # 本路线图（项目上下文与进度追踪）
 ├── data/                        # 运行期本地数据（加入 .gitignore）
 │   └── app.db                   # SQLite（会话、审批、记忆、Trace）

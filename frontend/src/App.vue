@@ -11,7 +11,7 @@ import {
 import ChatMessage from './components/ChatMessage.vue' // 导入消息渲染组件
 import Sidebar from './components/Sidebar.vue' // 导入左侧边栏组件
 
-const ACTIVE_SESSION_STORAGE_KEY = 'zhc_agent_active_session_id' // 浏览器本地仅保存当前选中会话指针（真实数据在服务端数据库）
+const ACTIVE_SESSION_STORAGE_KEY = 'codeloom_active_session_id' // 浏览器本地仅保存当前选中会话指针（真实数据在服务端数据库）
 
 /**
  * 生成唯一的客户端会话 ID，用于后端区分多轮对话历史
@@ -427,7 +427,7 @@ onMounted(async () => {
           @wheel.passive="handleChatWheel"
         >
           <div v-if="messages.length === 0" class="empty-state">
-            <h2>欢迎使用 zhc_agent</h2>
+            <h2>欢迎使用 CodeLoom</h2>
             <p>
               当前支持 <strong>原生 ReAct 工具调用 + 服务端数据库持久化</strong>，刷新页面或切换历史会话均可 100% 还原。
             </p>

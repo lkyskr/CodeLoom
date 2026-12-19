@@ -34,7 +34,7 @@ def create_app(*, database_url: str | None = None) -> FastAPI:
         db_manager.dispose()  # 停服时安全归并并释放所有数据库连接
 
     app = FastAPI(  # 实例化 FastAPI 应用
-        title="zhc_agent API",  # OpenAPI 文档标题
+        title="CodeLoom API",  # OpenAPI 文档标题
         description="代码库理解与自动修 Bug Web Agent（原生 ReAct + 企业级会话持久化 + SSE）",  # 接口简介
         version="0.2.0",  # 升级至 0.2.0（含持久化层）
         lifespan=lifespan,  # 挂载生命周期钩子
