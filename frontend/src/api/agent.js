@@ -1,9 +1,9 @@
 /**
- * 后端 HTTP 接口与 SSE 流式对话客户端封装模块
+ * 后端 HTTP 接口、企业级会话管理与 SSE 流式对话客户端封装模块
  */
 
 /**
- * 拉取后端配置状态、默认代码仓库路径与已注册工具列表
+ * 拉取后端配置状态、数据库方言、默认代码仓库路径与已注册工具列表
  * @returns {Promise<Object>} 后端返回的 ConfigResponse 对象
  */
 export async function fetchConfig() {
@@ -15,15 +15,65 @@ export async function fetchConfig() {
 }
 
 /**
- * 通知后端清空指定 sessionId 的内存多轮对话历史
- * @param {string} sessionId 当前会话唯一标识
- * @returns {Promise<Object>} 清理结果响应
+ * 分页拉取活跃历史会话列表（按最近活跃时间倒序）
+ * @param {number} limit 每页条数
+ * @param {number} offset 偏移量
+ * @returns {Promise<{items: Array, total: number}>} 会话分页响应
  */
-export async function clearSession(sessionId) {
+export async function fetchSessions(limit = 50, offset = 0) {
+  const url = `/api/sessions?limit=${limit}&offset=${offset}` // 拼接分页查询参数
+  const res = await fetch(url) // 发起 GET 请求
+  if (!res.ok) { // 检查响应状态
+    throw new Error(`加载历史会话列表失败 (${res.status})`) // 抛出异常
+  }
+  return res.json() // 返回分页 JSON
+}
+
+/**
+ * 拉取指定会话的完整持久化消息记录（含三层折叠思考过程与工具详情）
+ * @param {string} sessionId 目标会话 ID
+ * @returns {Promise<{session: Object, messages: Array}>} 会话元信息与聚合消息数组
+ */
+export async function fetchSessionMessages(sessionId) {
+  const url = `/api/sessions/${encodeURIComponent(sessionId)}/messages` // 编码会话 ID 拼接详情接口
+  const res = await fetch(url) // 发起 GET 请求
+  if (!res.ok) { // 会话不存在或接口失败
+    const err = new Error(`加载会话记录失败 (${res.status})`) // 构造错误对象
+    err.status = res.status // 附加 HTTP 状态码便于上层区分 404
+    throw err // 抛出错误
+  }
+  return res.json() // 返回会话详情与前端可直接渲染的消息列表
+}
+
+/**
+ * 重命名指定会话的显示标题
+ * @param {string} sessionId 目标会话 ID
+ * @param {string} title 新标题文本
+ * @returns {Promise<Object>} 更新后的会话摘要
+ */
+export async function renameSession(sessionId, title) {
+  const url = `/api/sessions/${encodeURIComponent(sessionId)}` // 拼接会话资源地址
+  const res = await fetch(url, { // 发起 PATCH 局部更新请求
+    method: 'PATCH', // RESTful 局部修改方法
+    headers: { 'Content-Type': 'application/json' }, // 声明 JSON 请求体
+    body: JSON.stringify({ title }), // 序列化新标题
+  })
+  if (!res.ok) { // 检查状态码
+    throw new Error(`重命名会话失败 (${res.status})`) // 抛出异常
+  }
+  return res.json() // 返回更新后的摘要对象
+}
+
+/**
+ * 通知后端软删除指定 sessionId 的会话记录
+ * @param {string} sessionId 目标会话唯一标识
+ * @returns {Promise<Object>} 删除结果响应
+ */
+export async function deleteSession(sessionId) {
   const url = `/api/sessions/${encodeURIComponent(sessionId)}` // 对会话 ID 做 URL 编码后拼接接口路径
-  const res = await fetch(url, { method: 'DELETE' }) // 发起 DELETE 请求清理会话
+  const res = await fetch(url, { method: 'DELETE' }) // 发起 DELETE 请求执行软删除
   if (!res.ok) { // 检查 HTTP 响应状态
-    throw new Error(`清理会话失败 (${res.status})`) // 抛出清理失败错误
+    throw new Error(`删除会话失败 (${res.status})`) // 抛出删除失败错误
   }
   return res.json() // 解析并返回 JSON 响应
 }

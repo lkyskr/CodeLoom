@@ -1,8 +1,17 @@
 <script setup>
 import { nextTick, onMounted, ref } from 'vue' // 导入 Vue 3 生命周期钩子、响应式状态与 DOM 刷新工具
-import { clearSession, fetchConfig, streamChat } from './api/agent' // 导入后端 API 与 SSE 流式客户端
+import {
+  deleteSession, // 软删除会话 API
+  fetchConfig, // 拉取后端配置与数据库方言 API
+  fetchSessionMessages, // 加载历史会话完整记录 API
+  fetchSessions, // 拉取历史会话列表 API
+  renameSession, // 重命名会话 API
+  streamChat, // SSE 流式对话客户端
+} from './api/agent'
 import ChatMessage from './components/ChatMessage.vue' // 导入消息渲染组件
 import Sidebar from './components/Sidebar.vue' // 导入左侧边栏组件
+
+const ACTIVE_SESSION_STORAGE_KEY = 'zhc_agent_active_session_id' // 浏览器本地仅保存当前选中会话指针（真实数据在服务端数据库）
 
 /**
  * 生成唯一的客户端会话 ID，用于后端区分多轮对话历史
@@ -15,10 +24,35 @@ function makeSessionId() {
   return `sess_${Date.now()}_${Math.random().toString(16).slice(2, 8)}` // 兼容降级方案
 }
 
+/**
+ * 同步当前选中会话 ID 到 localStorage，确保页面刷新后自动恢复同一对话
+ * @param {string} id 会话 ID
+ */
+function saveActiveSessionPointer(id) {
+  try { // 防范隐私模式 localStorage 异常
+    window.localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, id) // 写入当前指针
+  } catch { // 忽略存储权限异常
+    // 静默跳过
+  }
+}
+
+/**
+ * 读取上次浏览的会话 ID 指针
+ * @returns {string} 上次保存的 ID 或空串
+ */
+function readActiveSessionPointer() {
+  try { // 读取本地指针
+    return window.localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY) || '' // 返回已保存值或空串
+  } catch { // 忽略异常
+    return ''
+  }
+}
+
 const config = ref(null) // 后端返回的配置与工具元信息
 const configError = ref('') // 拉取后端配置失败时的错误文案
 const repoPath = ref('') // 当前用户指定的目标代码仓库路径
-const sessionId = ref(makeSessionId()) // 当前活动会话 ID
+const sessionId = ref(readActiveSessionPointer() || makeSessionId()) // 当前活动会话 ID
+const sessions = ref([]) // 从后端数据库加载的活跃历史会话列表
 const messages = ref([]) // 当前会话的消息展示列表
 const inputText = ref('') // 底部输入框当前文本
 const isStreaming = ref(false) // 标记是否正在接收 SSE 流式响应
@@ -89,18 +123,80 @@ async function loadConfig() {
 }
 
 /**
- * 清空当前会话并生成全新 sessionId
+ * 从后端数据库刷新历史会话列表
  */
-async function handleNewSession() {
-  if (isStreaming.value) return // 正在推理时禁止重置会话
-  try { // 通知后端释放旧会话内存
-    await clearSession(sessionId.value) // 调用 DELETE /api/sessions/{id}
-  } catch { // 即使后端暂时不可达也允许前端清空界面
-    // 忽略清理异常
+async function loadSessions() {
+  try { // 拉取分页会话列表
+    const data = await fetchSessions(50, 0) // 获取最近 50 个活跃会话
+    sessions.value = data.items || [] // 更新侧边栏列表
+  } catch { // 后端未启动时静默保持空列表
+    // 由 configError 横幅统一提示后端连接异常
   }
-  sessionId.value = makeSessionId() // 切换为新会话 ID
-  messages.value = [] // 清空界面消息记录
-  autoScrollEnabled.value = true // 重置新会话默认自动滚动状态
+}
+
+/**
+ * 从后端数据库加载指定会话的完整对话历史与三层折叠思考过程
+ * @param {string} targetSessionId 要加载的目标会话 ID
+ */
+async function handleSelectSession(targetSessionId) {
+  if (isStreaming.value) return // 正在推理时禁止切换会话
+  try { // 请求会话详情接口
+    const detail = await fetchSessionMessages(targetSessionId) // 加载历史消息
+    sessionId.value = detail.session.id // 切换活动会话 ID
+    saveActiveSessionPointer(detail.session.id) // 记忆选中会话供刷新恢复
+    if (detail.session.repo_path) { // 恢复该会话绑定的代码仓库路径
+      repoPath.value = detail.session.repo_path
+    }
+    messages.value = detail.messages || [] // 还原全部气泡与三层折叠思考面板
+    autoScrollEnabled.value = true // 切换后定位到底部查看最新消息
+    await scrollToBottom(true) // 滚动到底部
+  } catch (err) { // 若目标会话不存在（例如被删）则退回新空白会话
+    if (err.status === 404) { // 404 视为全新未落库会话
+      messages.value = [] // 清空消息区
+    }
+  }
+}
+
+/**
+ * 开启全新空白会话（发送首条消息时由后端自动落库建档）
+ */
+function handleNewSession() {
+  if (isStreaming.value) return // 正在推理时禁止新建会话
+  const nextId = makeSessionId() // 生成新 UUID
+  sessionId.value = nextId // 切换当前会话 ID
+  saveActiveSessionPointer(nextId) // 更新本地指针
+  messages.value = [] // 清空消息展示区
+  autoScrollEnabled.value = true // 重置默认自动滚动状态
+}
+
+/**
+ * 重命名某个历史会话并刷新侧边栏列表
+ * @param {{id: string, title: string}} payload 目标会话 ID 与新标题
+ */
+async function handleRenameSession({ id, title }) {
+  try { // 调用后端 PATCH 接口
+    await renameSession(id, title) // 持久化新标题
+    await loadSessions() // 刷新侧边栏顺序与标题
+  } catch (err) { // 展示异常信息
+    configError.value = err.message
+  }
+}
+
+/**
+ * 软删除某个历史会话；若删除的是当前活动会话则自动切换到新空白会话
+ * @param {string} targetId 要删除的会话 ID
+ */
+async function handleDeleteSession(targetId) {
+  if (isStreaming.value) return // 推理中禁止删除
+  try { // 调用后端软删除接口
+    await deleteSession(targetId) // 置 status='deleted'
+    await loadSessions() // 刷新列表
+    if (targetId === sessionId.value) { // 若删掉了正在看的会话
+      handleNewSession() // 自动切回空白新会话
+    }
+  } catch (err) { // 展示异常
+    configError.value = err.message
+  }
 }
 
 /**
@@ -129,6 +225,7 @@ async function handleSend() {
   const text = inputText.value.trim() // 去除首尾空白
   if (!text || isStreaming.value) return // 空消息或正在生成时直接忽略
 
+  saveActiveSessionPointer(sessionId.value) // 记住当前活动会话 ID
   inputText.value = '' // 立即清空输入框
   messages.value.push({ // 先插入用户消息条目
     id: `u_${Date.now()}`, // 唯一列表键
@@ -240,7 +337,7 @@ async function handleSend() {
             reactiveAssistant.elapsedSec = data.duration_s
           }
         }
-        scrollToBottom() // 每收到新内容自动贴底滚动
+        scrollToBottom() // 每收到新内容按用户滚动偏好决定是否贴底
       },
     })
   } catch (err) { // 捕获手动中断或底层网络断开异常
@@ -249,7 +346,7 @@ async function handleSend() {
     } else { // 其他网络或接口报错
       reactiveAssistant.error = err.message || 'SSE 连接异常'
     }
-  } finally { // 无论成功失败都必须清理定时器并恢复 UI 交互状态
+  } finally { // 无论成功失败都必须清理定时器、恢复交互状态并刷新侧边栏历史会话
     window.clearInterval(timerId) // 停止秒表计时器
     if (!reactiveAssistant.elapsedSec) { // 兜底补齐耗时
       reactiveAssistant.elapsedSec = Number(((performance.now() - startedAt) / 1000).toFixed(1))
@@ -258,7 +355,8 @@ async function handleSend() {
     reactiveAssistant.statusText = '' // 清空实时状态文案
     isStreaming.value = false // 解除发送锁定
     abortController = null // 释放控制器引用
-    await scrollToBottom() // 最终滚动到底部
+    await loadSessions() // 刷新左侧历史对话列表（展示自动标题与最新消息数）
+    await scrollToBottom() // 按需贴底
   }
 }
 
@@ -273,9 +371,14 @@ function handleKeydown(e) {
   }
 }
 
-// 组件挂载后立即向后端加载配置与工具列表
-onMounted(() => {
-  loadConfig()
+// 组件挂载后依次加载后端配置、拉取持久化会话列表，并尝试自动恢复上次打开的会话
+onMounted(async () => {
+  await loadConfig() // 拉取模型与数据库配置
+  await loadSessions() // 拉取历史会话列表
+  const matched = sessions.value.find((s) => s.id === sessionId.value) // 检查上次会话是否存在于服务端数据库
+  if (matched) { // 若存在则自动恢复完整历史消息与折叠思考过程
+    await handleSelectSession(matched.id)
+  }
 })
 </script>
 
@@ -286,18 +389,22 @@ onMounted(() => {
       :config="config"
       :repo-path="repoPath"
       :session-id="sessionId"
+      :sessions="sessions"
       :is-streaming="isStreaming"
       @update:repo-path="repoPath = $event"
       @new-session="handleNewSession"
+      @select-session="handleSelectSession"
+      @rename-session="handleRenameSession"
+      @delete-session="handleDeleteSession"
       @pick-prompt="handlePickPrompt"
     />
 
     <main class="main-panel">
       <!-- 顶部导航栏 -->
       <header class="topbar">
-        <div class="topbar-title">代码库理解工作台（原生 ReAct + SSE）</div>
+        <div class="topbar-title">代码库理解工作台（原生 ReAct + 企业级会话持久化）</div>
         <div class="topbar-actions">
-          <button type="button" class="btn-ghost" @click="loadConfig">刷新状态</button>
+          <button type="button" class="btn-ghost" @click="loadConfig(); loadSessions()">刷新状态</button>
         </div>
       </header>
 
@@ -322,9 +429,9 @@ onMounted(() => {
           <div v-if="messages.length === 0" class="empty-state">
             <h2>欢迎使用 zhc_agent</h2>
             <p>
-              当前为 <strong>M1 里程碑</strong>：原生手写 Agent Loop + 4 个只读代码工具 + SSE 流式交互。
+              当前支持 <strong>原生 ReAct 工具调用 + 服务端数据库持久化</strong>，刷新页面或切换历史会话均可 100% 还原。
             </p>
-            <p class="empty-hint">直接输入关于当前仓库的问题，或点击左侧「快捷提问」观察 Agent 的多步工具调用过程。</p>
+            <p class="empty-hint">直接输入关于当前仓库的问题，或点击左侧历史会话继续对话。</p>
           </div>
 
           <ChatMessage v-for="msg in messages" :key="msg.id" :msg="msg" />

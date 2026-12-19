@@ -65,9 +65,175 @@ body,
 }
 
 .brand-sub {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--text-muted);
+  margin: 4px 0 0; /* 副标题与主标题间距 */
+  font-size: 12px; /* 小号说明字 */
+  color: var(--text-muted); /* 柔和灰 */
+}
+
+/* 新建对话全宽按钮 */
+.btn-new-chat {
+  width: 100%; /* 占满侧边栏宽度 */
+  padding: 8px 12px; /* 舒适点击内边距 */
+  border-radius: 8px; /* 圆角 */
+  border: 1px dashed rgba(59, 130, 246, 0.45); /* 主题蓝虚线边框突出新建入口 */
+  background: rgba(59, 130, 246, 0.1); /* 淡蓝底色 */
+  color: #93c5fd; /* 亮蓝文字 */
+  font-size: 13px; /* 清晰字号 */
+  font-weight: 600; /* 半粗体 */
+  cursor: pointer; /* 悬停手型 */
+  transition: background 0.15s ease, border-color 0.15s ease; /* 悬停过渡 */
+}
+
+.btn-new-chat:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.2); /* 悬停加深底色 */
+  border-color: var(--accent); /* 边框提亮 */
+}
+
+.btn-new-chat:disabled {
+  opacity: 0.5; /* 禁用态降透明 */
+  cursor: not-allowed; /* 禁用光标 */
+}
+
+/* 历史会话列表区块 */
+.history-section {
+  max-height: 240px; /* 限制最大高度，内部独立滚动不挤压下方配置 */
+  min-height: 60px; /* 保证基本可视空间 */
+}
+
+.history-empty {
+  font-size: 12px; /* 提示字号 */
+  color: var(--text-muted); /* 淡灰色 */
+  padding: 8px 10px; /* 内边距 */
+  border-radius: 6px; /* 圆角 */
+  background: var(--surface-2); /* 浅卡片底 */
+  border: 1px solid var(--border); /* 细边框 */
+}
+
+.session-list {
+  list-style: none; /* 去除圆点 */
+  margin: 0; /* 去除默认外边距 */
+  padding: 0; /* 去除默认内边距 */
+  display: flex; /* 纵向排列会话项 */
+  flex-direction: column; /* 垂直方向 */
+  gap: 5px; /* 条目间距 */
+  overflow-y: auto; /* 会话过多时独立纵向滚动 */
+}
+
+.session-item {
+  display: flex; /* 左侧标题 + 右侧操作按钮横向排布 */
+  align-items: center; /* 垂直居中 */
+  gap: 4px; /* 元素间距 */
+  border-radius: 7px; /* 圆角 */
+  border: 1px solid transparent; /* 默认透明边框 */
+  background: var(--surface-2); /* 卡片底色 */
+  padding: 4px 6px; /* 紧凑内边距 */
+  transition: border-color 0.15s ease, background 0.15s ease; /* 悬停平滑切换 */
+}
+
+.session-item:hover {
+  border-color: var(--border); /* 悬停显露边框 */
+  background: #232b37; /* 略微提亮 */
+}
+
+.session-item.is-active {
+  border-color: rgba(59, 130, 246, 0.55); /* 选中态蓝边 */
+  background: rgba(59, 130, 246, 0.14); /* 选中态淡蓝底 */
+}
+
+.session-main-btn {
+  flex: 1; /* 占据左侧主体宽度 */
+  min-width: 0; /* 允许长标题正确触发省略号 */
+  border: none; /* 去除按钮边框 */
+  background: transparent; /* 透明底 */
+  color: var(--text); /* 正常文字色 */
+  text-align: left; /* 左对齐 */
+  padding: 2px 4px; /* 点击热区 */
+  display: flex; /* 标题与时间两行堆叠 */
+  flex-direction: column; /* 垂直排列 */
+  gap: 2px; /* 行间距 */
+  cursor: pointer; /* 手型指针 */
+}
+
+.session-title {
+  font-size: 12.5px; /* 会话标题字号 */
+  font-weight: 500; /* 适中字重 */
+  overflow: hidden; /* 溢出隐藏 */
+  text-overflow: ellipsis; /* 超长显示省略号 */
+  white-space: nowrap; /* 单行截断 */
+}
+
+.session-meta {
+  font-size: 10.5px; /* 辅助时间与条数字号 */
+  color: var(--text-muted); /* 柔和灰 */
+}
+
+.session-actions {
+  display: flex; /* 横向排列改名与删除图标 */
+  gap: 2px; /* 按钮间距 */
+  opacity: 0.45; /* 默认弱化不抢视觉焦点 */
+  transition: opacity 0.15s ease; /* 悬停淡入 */
+}
+
+.session-item:hover .session-actions,
+.session-item.is-active .session-actions {
+  opacity: 1; /* 悬停或选中时清晰显现 */
+}
+
+.icon-btn {
+  border: none; /* 无边框 */
+  background: transparent; /* 透明底 */
+  color: var(--text-muted); /* 柔和灰图标 */
+  width: 22px; /* 固定小按钮宽度 */
+  height: 22px; /* 固定高度 */
+  border-radius: 4px; /* 圆角 */
+  font-size: 12px; /* 图标字号 */
+  cursor: pointer; /* 手型指针 */
+  display: inline-flex; /* 居中对齐符号 */
+  align-items: center; /* 垂直居中 */
+  justify-content: center; /* 水平居中 */
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08); /* 悬停浅灰底 */
+  color: var(--text); /* 图标提亮 */
+}
+
+.icon-btn.is-del:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.18); /* 删除按钮悬停浅红底 */
+  color: #fca5a5; /* 红色提示 */
+}
+
+.session-rename-box {
+  flex: 1; /* 撑满整行 */
+  display: flex; /* 输入框 + 保存/取消按钮横向排列 */
+  align-items: center; /* 垂直居中 */
+  gap: 4px; /* 间距 */
+}
+
+.session-rename-input {
+  flex: 1; /* 占据剩余宽度 */
+  min-width: 0; /* 允许缩放 */
+  padding: 4px 6px; /* 内边距 */
+  border-radius: 4px; /* 圆角 */
+  border: 1px solid var(--accent); /* 蓝色聚焦边框 */
+  background: var(--bg); /* 深色输入底 */
+  color: var(--text); /* 高亮输入文字 */
+  font-size: 12px; /* 字号 */
+}
+
+.section-toggle {
+  border: none; /* 折叠标题无边框 */
+  background: transparent; /* 透明背景 */
+  padding: 0; /* 紧凑布局 */
+  display: flex; /* 左右两端对齐 */
+  align-items: center; /* 垂直居中 */
+  justify-content: space-between; /* 标题与箭头分居两侧 */
+  cursor: pointer; /* 手型指针 */
+}
+
+.section-toggle-arrow {
+  color: var(--text-muted); /* 折叠箭头灰 */
+  font-size: 12px; /* 箭头字号 */
 }
 
 .sidebar-section {
