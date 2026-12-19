@@ -90,3 +90,32 @@ class ChatMessage(Base):
 
     # 反向关联到所属会话主记录
     session: Mapped[ChatSession] = relationship("ChatSession", back_populates="messages")
+
+
+class ToolApproval(Base):
+    """HITL 人工审批记录表（tool_approvals）：持久化高危工具挂起状态、Diff/命令预览与人工决议。"""
+
+    __tablename__ = "tool_approvals"  # 数据库物理表名
+    __table_args__ = (  # 复合索引 + MySQL 8.0 表选项
+        Index("idx_tool_approvals_session_status", "session_id", "status"),  # 按会话查待审批记录索引
+        MYSQL_TABLE_OPTS,  # MySQL 专属引擎与字符集配置
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # 审批唯一 ID（UUID）
+    session_id: Mapped[str] = mapped_column(  # 所属会话外键
+        String(64),
+        ForeignKey("chat_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    turn_id: Mapped[str] = mapped_column(String(64), nullable=False)  # 所属对话轮次 ID
+    step: Mapped[int] = mapped_column(Integer, nullable=False, default=1)  # 触发审批的推理步号
+    call_id: Mapped[str] = mapped_column(String(128), nullable=False)  # 对应 tool_call_id
+    tool_name: Mapped[str] = mapped_column(String(100), nullable=False)  # 待审批工具名称（如 edit_file / run_shell）
+    arguments_text: Mapped[str] = mapped_column(LONG_TEXT, nullable=False, default="{}")  # 原始 JSON 入参字符串
+    preview_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)  # 结构化预览（Unified Diff 或命令信息）
+    repo_path: Mapped[str] = mapped_column(String(500), nullable=False, default="")  # 挂起时绑定的仓库绝对路径
+    planning_mode: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)  # 挂起时是否开启规划模式
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")  # 审批状态：pending / approved / rejected
+    decision_reason: Mapped[str | None] = mapped_column(LONG_TEXT, nullable=True)  # 人工审批附言或拒绝理由
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utc_now)  # 发起审批 UTC 时间
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # 人工做出决议 UTC 时间

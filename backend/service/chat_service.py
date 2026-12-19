@@ -2,10 +2,11 @@
 
 from __future__ import annotations  # 启用延迟类型注解解析
 
+import json  # 导入 JSON 解析模块用于从历史 update_plan 工具入参还原步骤清单
 from typing import Any  # 导入通用类型注解
 
 from backend.db import ChatMessage, ChatSession, DatabaseManager  # 导入数据库管理器与 ORM 实体
-from backend.repository import ChatRepository  # 导入底层数据访问对象
+from backend.repository import ApprovalRepository, ChatRepository  # 导入底层数据访问对象
 
 
 def _build_session_title(first_message: str, max_len: int = 36) -> str:
@@ -26,10 +27,16 @@ def _format_iso(dt: Any) -> str:
 class ChatService:
     """企业级对话服务：桥接控制层、Agent 执行循环与数据库仓储。"""
 
-    def __init__(self, db_manager: DatabaseManager, repo: ChatRepository | None = None) -> None:
+    def __init__(
+        self,
+        db_manager: DatabaseManager,
+        repo: ChatRepository | None = None,
+        approval_repo: ApprovalRepository | None = None,
+    ) -> None:
         """注入数据库管理器与仓储实例，便于单元测试隔离替换。"""
         self.db_manager = db_manager  # 数据库引擎与事务管理器
-        self.repo = repo or ChatRepository()  # 数据访问层实例
+        self.repo = repo or ChatRepository()  # 对话数据访问层实例
+        self.approval_repo = approval_repo or ApprovalRepository()  # 审批数据访问层实例
 
     def ensure_session(
         self,
@@ -206,18 +213,39 @@ class ChatService:
             if session_record is None:  # 会话不存在或已删除
                 return None  # 返回 None 供控制层报 404
             rows = self.repo.list_messages(db, session_id)  # 按 seq 升序加载全部明细行
+            pending_approvals = self.approval_repo.list_by_session(db, session_id, status="pending")  # 查询未处理的待审批项
+            pending_by_turn = {  # 按 turn_id 索引待审批项，刷新页面后依然可直接审批恢复
+                rec.turn_id: {
+                    "approval_id": rec.id,
+                    "session_id": rec.session_id,
+                    "turn_id": rec.turn_id,
+                    "step": rec.step,
+                    "call_id": rec.call_id,
+                    "tool_name": rec.tool_name,
+                    "arguments": rec.arguments_text,
+                    "preview": rec.preview_json or {},
+                    "repo_path": rec.repo_path,
+                    "status": rec.status,
+                }
+                for rec in pending_approvals
+            }
             session_dto = self._session_to_dict(session_record)  # 转换主表元数据
 
-        ui_messages = self._aggregate_ui_messages(rows)  # 将底层多行轨迹聚合为前端可视化气泡列表
+        ui_messages = self._aggregate_ui_messages(rows, pending_by_turn=pending_by_turn)  # 聚合还原前端可视化气泡列表
         return {  # 返回会话详情响应
             "session": session_dto,  # 会话摘要信息
             "messages": ui_messages,  # 前端可直接渲染的消息列表
         }
 
     @staticmethod
-    def _aggregate_ui_messages(rows: list[ChatMessage]) -> list[dict[str, Any]]:
+    def _aggregate_ui_messages(
+        rows: list[ChatMessage],
+        *,
+        pending_by_turn: dict[str, dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
         """将数据库中按 step/tool 拆存的明细行，按 turn_id 聚合还原为前端 ChatMessage 列表。"""
         ui_messages: list[dict[str, Any]] = []  # 最终渲染消息数组
+        pending_map = pending_by_turn or {}  # 轮次待审批映射
         # 按 turn_id 缓存每轮对应的助手气泡及 call_id -> toolItem 索引，保证顺序还原
         assistant_by_turn: dict[str, dict[str, Any]] = {}  # 轮次 ID 到助手消息字典的映射
         tool_index_by_turn: dict[str, dict[str, dict[str, Any]]] = {}  # 轮次内工具卡片快速查找表
@@ -233,6 +261,8 @@ class ChatService:
                 "streaming": False,  # 历史回放默认非流式态（折叠面板自动收起）
                 "statusText": "",  # 无进行中状态
                 "elapsedSec": 0.0,  # 总耗时（秒）
+                "planSteps": [],  # M3 动态步骤清单（常驻进度卡片）
+                "pendingApproval": None,  # M3 待人工审批卡片（挂起未决策时非空）
                 "processItems": [],  # 三层折叠面板内的思维链、过渡思考与工具明细
                 "finalText": "",  # 最终 Markdown 回答正文
                 "error": "",  # 错误信息
@@ -287,12 +317,26 @@ class ChatService:
                     for tc in row.tool_calls_json:  # 遍历本步发起的每个工具调用
                         call_id = tc.get("id", "")  # 调用唯一 ID
                         fn = tc.get("function", {}) or {}  # 函数定义字典
+                        fn_name = fn.get("name", "")  # 工具名称
+                        fn_args = fn.get("arguments", "{}")  # 原始入参 JSON
+                        # 若为动态步骤规划工具 `update_plan`，同步还原最新步骤进度清单
+                        if fn_name == "update_plan":
+                            try:  # 安全解析 steps 数组
+                                parsed_plan = json.loads(fn_args) if isinstance(fn_args, str) else fn_args
+                                if isinstance(parsed_plan, dict) and isinstance(parsed_plan.get("steps"), list):
+                                    bubble["planSteps"] = [
+                                        {"title": str(s.get("title", "")), "status": str(s.get("status", "pending"))}
+                                        for s in parsed_plan["steps"]
+                                        if isinstance(s, dict) and s.get("title")
+                                    ]
+                            except Exception:  # 忽略格式异常
+                                pass
                         tool_item = {  # 构造与前端 ThinkingProcess 完全对齐的工具项
                             "type": "tool",  # 工具类型
                             "callId": call_id,  # 调用 ID
                             "step": step_no,  # 步号
-                            "name": fn.get("name", ""),  # 工具名
-                            "arguments": fn.get("arguments", "{}"),  # 原始入参 JSON
+                            "name": fn_name,  # 工具名
+                            "arguments": fn_args,  # 原始入参 JSON
                             "status": "done",  # 历史记录默认已完成
                             "ok": True,  # 默认成功，后续由 tool 行覆盖真实状态
                             "output": "",  # 后续由 tool 行回填 Observation
@@ -312,6 +356,19 @@ class ChatService:
                     target_tool["ok"] = True if row.tool_ok is None else bool(row.tool_ok)  # 还原成功/失败态
                     target_tool["output"] = row.content or ""  # 还原 Observation 内容
                     target_tool["durationMs"] = row.duration_ms  # 还原毫秒耗时
+
+        # 回填仍处于挂起态的待审批卡片，并同步步骤清单终态（防历史回放出现残留转圈）
+        for turn_id, bubble in assistant_by_turn.items():  # 遍历所有轮次助手气泡
+            pending = pending_map.get(turn_id)  # 查询该轮是否有待审批记录
+            if pending is not None:  # 存在挂起审批：挂载审批卡片并将进行中步骤标为 waiting_approval
+                bubble["pendingApproval"] = pending  # 挂载审批元数据
+                for step_item in bubble["planSteps"]:  # 更新步骤状态
+                    if step_item["status"] == "in_progress":  # 挂起态切换为等待审批
+                        step_item["status"] = "waiting_approval"
+            elif bubble["finalText"]:  # 已完成最终回答：将残留 in_progress 自动闭合为 done
+                for step_item in bubble["planSteps"]:  # 兜底闭合
+                    if step_item["status"] in ("in_progress", "waiting_approval"):  # 统一置为 done
+                        step_item["status"] = "done"
 
         return ui_messages  # 返回完整前端渲染消息数组
 
