@@ -1,0 +1,25 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Env & Secrets
+.env
+.env.local
+
+# Local binaries & runtime data
+bin/
+data/
+
+# Frontend (Vue 3 + Vite)
+frontend/node_modules/
+frontend/dist/
+

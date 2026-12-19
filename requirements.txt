@@ -1,0 +1,12 @@
+# M1 Core Backend & Agent Dependencies
+fastapi>=0.115.0
+uvicorn>=0.32.0
+openai>=1.55.0
+python-dotenv>=1.0.1
+pydantic-settings>=2.6.0
+
+# M2 Vector DB (already installed)
+qdrant-client>=1.12.0
+
+# Testing
+pytest>=8.3.0
