@@ -93,15 +93,15 @@ async def run_agent_loop(
             async for chunk in stream:  # 异步迭代每个流式分片 chunk
                 usage = getattr(chunk, "usage", None)  # 读取厂商可能附带的 Token 统计信息
                 if usage is not None:  # 若存在统计对象则同时累加到单步与整轮统计
-                    p_tok = getattr(usage, "prompt_tokens", 0) or 0  # 本帧输入 Token
-                    c_tok = getattr(usage, "completion_tokens", 0) or 0  # 本帧输出 Token
-                    t_tok = getattr(usage, "total_tokens", 0) or 0  # 本帧总 Token
-                    step_usage["prompt_tokens"] += p_tok  # 累加本步输入
-                    step_usage["completion_tokens"] += c_tok  # 累加本步输出
-                    step_usage["total_tokens"] += t_tok  # 累加本步总数
-                    total_usage["prompt_tokens"] += p_tok  # 累加整轮输入
-                    total_usage["completion_tokens"] += c_tok  # 累加整轮输出
-                    total_usage["total_tokens"] += t_tok  # 累加整轮总数
+                    prompt_tokens = getattr(usage, "prompt_tokens", 0) or 0  # 本帧输入 Token
+                    completion_tokens = getattr(usage, "completion_tokens", 0) or 0  # 本帧输出 Token
+                    total_tokens = getattr(usage, "total_tokens", 0) or 0  # 本帧总 Token
+                    step_usage["prompt_tokens"] += prompt_tokens  # 累加本步输入
+                    step_usage["completion_tokens"] += completion_tokens  # 累加本步输出
+                    step_usage["total_tokens"] += total_tokens  # 累加本步总数
+                    total_usage["prompt_tokens"] += prompt_tokens  # 累加整轮输入
+                    total_usage["completion_tokens"] += completion_tokens  # 累加整轮输出
+                    total_usage["total_tokens"] += total_tokens  # 累加整轮总数
 
                 choices = getattr(chunk, "choices", None)  # 读取候选结果列表
                 if not choices:  # 某些纯 usage 尾帧 choices 为空，安全跳过
