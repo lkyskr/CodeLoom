@@ -1,0 +1,50 @@
+"""全局配置管理模块：基于 pydantic-settings 自动加载项目根目录的 .env 配置。"""
+
+from pathlib import Path  # 导入 Path 类，用于跨平台拼接和解析文件路径
+from pydantic_settings import BaseSettings, SettingsConfigDict  # 导入配置基类与配置字典
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent  # 计算项目根目录绝对路径（backend 的上一级目录）
+
+
+class Settings(BaseSettings):
+    """应用全局配置类，所有配置项均可通过 .env 或系统环境变量覆盖。"""
+
+    # 配置 pydantic-settings：指定 .env 文件位置、编码并忽略未声明的多余环境变量
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",  # 指定环境变量文件路径
+        env_file_encoding="utf-8",  # 指定文件编码为 UTF-8
+        extra="ignore",  # 忽略 .env 中未在类里定义的额外键
+    )
+
+    # ===== 大模型接口配置（兼容 OpenAI / DeepSeek / 通义千问 / Ollama 等） =====
+    llm_api_key: str = ""  # 大模型 API 密钥，默认为空
+    llm_base_url: str = "https://api.deepseek.com/v1"  # OpenAI 兼容接口的基础地址
+    llm_model: str = "deepseek-chat"  # 默认使用的对话模型名称
+    llm_temperature: float = 0.2  # 采样温度，越低回答越稳定、适合代码分析
+
+    # ===== Agent 核心运行参数 =====
+    default_repo_path: str = "."  # 默认分析的目标代码仓库路径（相对项目根目录或绝对路径）
+    max_agent_steps: int = 12  # 单次对话允许的最大 ReAct 推理步数上限，防止死循环
+    max_tool_output_chars: int = 8000  # 单次工具输出允许的最大字符数，超出将做首尾截断
+
+    # ===== 向量数据库配置（M2 知识库阶段使用） =====
+    qdrant_url: str = "http://127.0.0.1:6333"  # 本地独立 Qdrant 服务端 HTTP 地址
+
+    @property
+    def is_llm_configured(self) -> bool:
+        """判断用户是否已经填入了真实有效的 LLM API Key。"""
+        key = self.llm_api_key.strip()  # 去除首尾空白字符后的密钥文本
+        return bool(key) and key != "your_api_key_here"  # 非空且不是示例占位符即视为已配置
+
+    def resolve_repo_path(self, repo_path: str | None = None) -> Path:
+        """将传入的仓库路径解析为规范化的绝对路径。"""
+        raw = (repo_path or self.default_repo_path or ".").strip()  # 优先使用请求路径，其次使用默认配置
+        target_path = Path(raw)  # 将字符串转换为 Path 对象
+        if not target_path.is_absolute():  # 如果是相对路径
+            target_path = (PROJECT_ROOT / target_path).resolve()  # 基于项目根目录拼接并解析为绝对路径
+        else:  # 如果是绝对路径
+            target_path = target_path.resolve()  # 直接规范化解析（消除 .. 和符号链接）
+        return target_path  # 返回最终的绝对 Path 对象
+
+
+settings = Settings()  # 实例化全局唯一配置单例，供后端各模块直接导入使用
