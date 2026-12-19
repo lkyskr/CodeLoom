@@ -27,6 +27,13 @@ class Settings(BaseSettings):
     max_agent_steps: int = 12  # 单次对话允许的最大 ReAct 推理步数上限，防止死循环
     max_tool_output_chars: int = 8000  # 单次工具输出允许的最大字符数，超出将做首尾截断
 
+    # ===== 企业级关系型数据库配置（SQLAlchemy 2.0，无缝兼容 MySQL / PostgreSQL / SQLite） =====
+    database_url: str = f"sqlite:///{(PROJECT_ROOT / 'data' / 'app.db').as_posix()}"  # 默认连接串，可在 .env 配 MySQL 或 PG
+    db_pool_size: int = 10  # 连接池常驻连接数（MySQL/PostgreSQL 生效）
+    db_max_overflow: int = 20  # 高峰期允许额外创建的溢出连接数
+    db_pool_recycle: int = 3600  # 连接回收周期（秒），防止 MySQL 8 小时空闲断连
+    db_echo: bool = False  # 是否在控制台打印底层 SQL 日志（调试排查时可开启）
+
     # ===== 向量数据库配置（M2 知识库阶段使用） =====
     qdrant_url: str = "http://127.0.0.1:6333"  # 本地独立 Qdrant 服务端 HTTP 地址
 

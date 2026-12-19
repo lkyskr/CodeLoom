@@ -26,7 +26,7 @@
 | **向量数据库** | **Qdrant (`qdrant-client`)** | 本地独立服务运行于 `D:\programme\environments\qdrant`（`http://127.0.0.1:6333`，自带 Web Dashboard）；原生支持 Metadata 过滤与混合检索（Dense + Sparse） |
 | **关键词检索** | `rank-bm25`（或 Qdrant Sparse） | 补足代码符号、报错关键字的精确召回短板 |
 | **代码切分** | `tree-sitter` | 按函数/类语法边界切分代码，保留文件路径与起止行号元数据 |
-| **持久化与记忆** | SQLite | 存储会话历史、HITL 审批挂起状态、长期记忆与 Trace 日志 |
+| **持久化与记忆** | **SQLAlchemy 2.0（兼容 MySQL / PostgreSQL / SQLite）** | 企业级分层持久化（`chat_sessions` + `chat_messages`），改 `.env` 一行 `DATABASE_URL` 即可在 MySQL 与 `D:\programme\environments\postgresql` 间无缝切换 |
 | **前端界面** | **Vue 3 + Vite**（`frontend/`） | 规范前后端分离工程：流式 Markdown 渲染、可折叠工具卡片、Diff 与审批面板 |
 | **流式通信** | SSE（Server-Sent Events） | 统一推送文本增量、工具调用、RAG 引用、审批事件 |
 

@@ -5,6 +5,12 @@ openai>=1.55.0
 python-dotenv>=1.0.1
 pydantic-settings>=2.6.0
 
+# Enterprise Persistence Layer (SQLAlchemy 2.0 + MySQL / PostgreSQL drivers)
+sqlalchemy>=2.0.36
+pymysql>=1.1.1
+cryptography>=42.0.0,<45.0.0
+pg8000>=1.31.2
+
 # M2 Vector DB (already installed)
 qdrant-client>=1.12.0
 
