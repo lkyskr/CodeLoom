@@ -17,6 +17,10 @@ class GitLogArgs(BaseModel):
         default=None,  # 默认查询整个仓库
         description="可选：仅查看指定文件或子目录的提交历史（相对仓库根目录）",  # 字段说明
     )
+    include_files: bool = Field(  # 默认附带每次提交的精简改动文件清单，大幅减少后续盲目遍历
+        default=True,  # 默认开启
+        description="是否附带每次提交的变更文件列表（A/M/D 状态），默认 True",  # 字段说明
+    )
 
 
 def register_git_tools(registry: ToolRegistry) -> None:
@@ -24,19 +28,23 @@ def register_git_tools(registry: ToolRegistry) -> None:
 
     @registry.register(
         name="git_log",  # 工具名称
-        description="查看代码仓库的最近 Git 提交记录（含 commit hash、作者、日期与提交说明），用于理解代码演进与最近变更。",  # 功能描述
+        description="查看代码仓库的最近 Git 提交记录（含 commit hash、作者、日期、提交说明及变更文件清单），用于快速了解代码演进与最近更新的功能。",  # 功能描述
         args_model=GitLogArgs,  # 入参模型
     )
     def git_log(args: GitLogArgs, ctx: ToolContext) -> str:
-        """执行 git log 命令并返回结构化单行提交摘要。"""
+        """执行 git log 命令并返回结构化提交摘要及可选变更文件清单。"""
         root = ctx.repo_root.resolve()  # 解析目标仓库绝对路径
         cmd = [  # 使用参数列表而非字符串拼接，彻底避免 Shell 注入风险
             "git",  # Git 可执行程序
+            "-c",  # 注入临时安全目录配置，兼容 Windows 管理员目录所有权
+            f"safe.directory={root.as_posix()}",  # 放行当前目标仓库路径
             "log",  # log 子命令
             f"-n{args.limit}",  # 限制最多返回条数
             "--date=short",  # 日期格式化为 YYYY-MM-DD
             "--pretty=format:%h | %ad | %an | %s",  # 精简输出：短哈希 | 日期 | 作者 | 提交标题
         ]
+        if args.include_files:  # 开启变更文件清单时附带 --name-status
+            cmd.append("--name-status")  # 输出每个 commit 的 A/M/D 文件列表
         if args.path:  # 如果指定了过滤路径
             target = resolve_safe_path(root, args.path)  # 校验路径不越权
             rel_path = target.relative_to(root).as_posix()  # 转为相对路径供 git 使用
